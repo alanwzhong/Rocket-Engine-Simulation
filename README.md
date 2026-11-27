@@ -53,6 +53,7 @@ core/                 THE ENGINE: no Streamlit imports in here
   engine.py             full engine: feed network + chamber ODEs + steady operating point
   numerics.py           robust stiff-ODE integration (BDF / Radau / LSODA ladder)
   validation.py         mass/energy balances, analytical comparisons, solver-tolerance study
+  performance.py        run-level metrics for Comparison Mode: jet kinetic energy, conversion efficiency, pump work
 game/
   missions.py           five missions: objective checklist (required vs achieved), engineering-based score, tips,
                         and a known solution per mission that the tests replay

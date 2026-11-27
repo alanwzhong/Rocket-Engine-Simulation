@@ -16,7 +16,7 @@ from core.transient import EngineConfig, simulate, steady_chamber_pressure
 from core.combustion import PROPELLANTS
 from core.cooling import CoolingJacket, WALL_MATERIALS
 from core.engine import FullEngineConfig, simulate_engine, steady_operating_point
-from core import validation
+from core import validation, performance
 from game.missions import MISSIONS
 from viz import plots, diagram, scene3d
 
@@ -201,6 +201,43 @@ def validation_table(checks):
                                 "Pass": "✅" if c["passed"] else "❌"} for c in checks]), hide_index=True)
 
 
+def steady_section(res, key):
+    """Part F: steady-flow (SSSF) prediction side by side with the transient simulation."""
+    st.markdown("#### Steady-flow prediction vs transient simulation")
+    sp, rows = performance.steady_vs_transient(res)
+    if sp is None:
+        if getattr(res, "kind", "") != "full" and res.config.feed_mode == "blowdown":
+            st.info("A blowdown system has no steady operating point: the tank pressure falls throughout the burn, "
+                    "so the chamber never settles. Each instant is still quasi-steady in the nozzle.")
+        else:
+            st.info("Steady-flow analysis finds no operating point for these settings (no flow).")
+        return
+    st.plotly_chart(plots.steady_vs_transient(res, sp), key=key + "_svt")
+    fmt = lambda v: "—" if v is None else f"{v:.3g}" if abs(v) < 1 else f"{v:,.2f}"
+    st.dataframe(pd.DataFrame([{k: (fmt(v) if not isinstance(v, str) else v) for k, v in r.items()} for r in rows]),
+                 hide_index=True)
+    t_s = performance.settling_time(res, sp["p_c"])
+    st.caption(f"Steady prediction: {sp['note']}. The transient run adds what steady analysis cannot see: the chamber "
+               "is a storage volume that must fill before it reaches the steady point, and it empties after shutdown. "
+               + (f"Chamber pressure settles within 1% of the steady value {1000*t_s:.1f} ms after the valves open."
+                  if t_s is not None else "Within this burn the chamber pressure never comes within 1% of the steady value."))
+
+
+def basic_energy_section(res, key):
+    """Part F energy-balance display for the Basic Lab (chamber first law over the whole run)."""
+    st.markdown("#### Energy balance over the run")
+    eb = performance.energy_balance(res)
+    a, b = st.columns([3, 2])
+    a.plotly_chart(plots.basic_energy_bars(eb), key=key + "_eb")
+    b.markdown("**Chamber first law** (transient control volume)")
+    b.latex(r"\Delta U_{c} = \int \dot m_{in} h_{in}\,dt - \int \dot m_{out} h_c\,dt + \int \dot Q\,dt")
+    eff = 100 * eb["Jet kinetic energy (work output)"] / eb["Enthalpy into nozzle"] if eb["Enthalpy into nozzle"] > 0 else 0
+    b.markdown(f"- Nozzle conversion efficiency (jet KE ÷ enthalpy in): **{eff:.1f}%**\n"
+               f"- Balance residual: {eb['residual']:.2e} kJ (relative {eb['relative residual']:.1e})")
+    b.caption("The nozzle is adiabatic, so the enthalpy it receives leaves either as jet kinetic energy (useful work) "
+              "or as enthalpy still in the hot exhaust.")
+
+
 def show_basic(res, key="basic"):
     cfg = res.config
     k_peak = int(np.argmax(res.thrust))
@@ -230,6 +267,8 @@ def show_basic(res, key="basic"):
     st.plotly_chart(plots.time_history([res], ["this run"]), key=key + "_th")
     if cfg.feed_mode == "blowdown":
         st.plotly_chart(plots.tank_history(res), key=key + "_tank")
+    basic_energy_section(res, key)
+    steady_section(res, key)
     with st.expander("Validation: conservation & consistency checks"):
         validation_table(validation.run_all(res))
 
@@ -273,6 +312,7 @@ def show_full(res, key="full"):
 
     st.markdown("#### Time histories")
     st.plotly_chart(plots.engine_history(res), key=key + "_hist")
+    steady_section(res, key)
 
     st.markdown("#### Mixture-ratio performance map")
     fig, _, _ = plots.of_sweep(cfg.propellant, res.p_c[k0], cfg.ambient_pressure, cfg.nozzle, res.of_in[k0])
@@ -315,11 +355,14 @@ An integrated **steady-flow + transient** system (AME 310, Part F). Pick a modul
 
 | Module | What it is |
 |---|---|
-| **Basic Lab** | Chamber + converging–diverging nozzle. Learn choking, shocks, over/under-expansion. |
-| **Full Engine Lab** | Tanks → pumps → mixing valves → regenerative cooling jacket → injector → chamber → nozzle. |
+| **Free Play · Basic Lab** | Chamber + converging–diverging nozzle. Learn choking, shocks, over/under-expansion. |
+| **Free Play · Full Engine Lab** | Tanks → pumps → mixing valves → regenerative cooling jacket → injector → chamber → nozzle. |
 | **Mission Mode** | Engineering challenges, scored on efficiency and hardware limits. |
 | **Comparison Mode** | Save runs from either lab and overlay them. |
 | **Assumptions** | The modeling assumptions behind every component. |
+
+**Free Play** means every parameter is yours to change, with no objectives or score: explore, then save runs
+to Comparison Mode. **Mission Mode** locks part of the design and scores what you do with the rest.
 
 **Transient control volumes** (mass and energy stored, changing in time): propellant tanks, combustion chamber.
 **Steady-flow devices** (solved quasi-steadily each instant): pumps, valves, cooling-jacket heat exchanger,
@@ -328,7 +371,8 @@ injector, nozzle.
 
 
 def page_basic():
-    st.header("Basic Lab — chamber + nozzle")
+    st.header("Free Play · Basic Lab — chamber + nozzle")
+    st.caption("Free Play: every slider is unlocked and there is no score. Try a design, run it, save it for comparison.")
     cfg = basic_controls("fp_")
     b1, b2, b3 = st.columns(3)
     if b1.button("🔥 Run simulation", type="primary"):
@@ -346,7 +390,8 @@ def page_basic():
 
 
 def page_full():
-    st.header("Full Engine Lab — every component")
+    st.header("Free Play · Full Engine Lab — every component")
+    st.caption("Free Play: every slider is unlocked and there is no score. Try a design, ignite it, save it for comparison.")
     cfg = full_controls("fe_")
     b1, b2, b3 = st.columns(3)
     if b1.button("🔥 Ignite", type="primary"):
@@ -431,13 +476,36 @@ def page_compare():
     runs = [ss.saved_runs[labels.index(c)][1] for c in chosen]
     if not runs:
         return
-    st.plotly_chart(plots.time_history(runs, chosen))
-    fmt = lambda v: v if isinstance(v, str) else f"{float(v):.2f}"
+    metrics = [performance.comparison_metrics(r) for r in runs]
+
+    st.markdown("#### Time histories")
+    st.plotly_chart(plots.comparison_history(runs, chosen), key="cmp_hist")
+
+    st.markdown("#### Energy transfer over the whole run")
+    st.plotly_chart(plots.energy_comparison(metrics, chosen), key="cmp_energy")
+    st.caption("Jet kinetic energy = ∫½ṁVe² dt, the useful work the nozzle extracts. Conversion efficiency = jet "
+               "kinetic energy ÷ enthalpy into the nozzle. Regenerative-cooling heat returns to the chamber in the fuel, "
+               "so it is recycled, not lost; its cost is the pump work.")
+
+    st.markdown("#### Side-by-side numbers")
+    fmt = lambda v: "—" if v is None else (v if isinstance(v, str) else f"{float(v):.2f}")
     rows = {}
-    for lab, r in zip(chosen, runs):
-        for name, v in r.summary().items():
+    for lab, m in zip(chosen, metrics):
+        for name, v in m.items():
             rows.setdefault(name, {})[lab] = fmt(v)
-    st.dataframe(pd.DataFrame(rows).T.reindex(columns=chosen).fillna("—"))
+    table = pd.DataFrame(rows).T.reindex(columns=chosen).fillna("—")
+    if len(chosen) == 2:      # difference column for a two-run comparison
+        a, b = metrics
+        table["Difference (2nd − 1st)"] = [
+            fmt(b[k] - a[k]) if isinstance(a[k], (int, float)) and isinstance(b[k], (int, float)) else "—"
+            for k in a]
+    st.dataframe(table)
+    with st.expander("Run settings and design-point values"):
+        settings = {}
+        for lab, r in zip(chosen, runs):
+            for name, v in r.summary().items():
+                settings.setdefault(name, {})[lab] = fmt(v)
+        st.dataframe(pd.DataFrame(settings).T.reindex(columns=chosen).fillna("—"))
     if st.button("Clear saved runs"):
         ss.saved_runs = []
         st.rerun()
@@ -475,7 +543,7 @@ relations + Brent root finding; steady operating point from an algebraic flow ba
 """)
 
 
-PAGES = {"Main Menu": page_menu, "Basic Lab": page_basic, "Full Engine Lab": page_full,
+PAGES = {"Main Menu": page_menu, "Free Play · Basic Lab": page_basic, "Free Play · Full Engine Lab": page_full,
          "Mission Mode": page_missions, "Comparison Mode": page_compare, "Assumptions": page_assumptions}
 page = st.sidebar.radio("Module", list(PAGES))
 page_scoreboard_sidebar()

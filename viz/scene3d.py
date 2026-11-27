@@ -12,8 +12,19 @@ A three-quarter cutaway of the chamber + nozzle is drawn as surfaces of revoluti
   * exhaust plume .................................. length ~ thrust, shape ~ pe/pa (over/under-expanded)
   * tanks with falling liquid levels, pumps, valves (green = open, red = shut), feed pipes
 
-Animation uses native Plotly frames, so Play / the slider run smoothly in the browser
-and the camera can be rotated freely while it plays.
+Animation uses native Plotly frames, so Play / the slider run in the browser and the camera can
+be rotated freely while it plays.
+
+Rendering performance
+---------------------
+Every 3-D frame is a full WebGL redraw, so the per-frame cost decides how smooth playback is:
+  * All shaded parts are Mesh3d triangle meshes built from their grids. (Plotly's Surface trace
+    re-interpolates every small grid up to ~128 points per side on each update, which made the
+    animated surfaces the dominant per-frame cost.) Frames resend only what changes: colour values
+    for the gas and wall, vertex positions for the plume and the tank liquid.
+  * The live readout (time, pressure, thrust ...) is the slider's current-value label, not the
+    figure title: a title change is a layout update, which costs far more than a trace update.
+  * Arrays go to the browser as 32-bit floats / ints to keep the figure payload small.
 
 Tanks, pumps, valves and pipes are symbolic (not to scale); the chamber/nozzle contour is to scale.
 """
@@ -26,13 +37,41 @@ import plotly.graph_objects as go
 from core.nozzle import nozzle_profile
 from core.cooling import chamber_length
 
-NX, NPHI = 56, 22
+NX, NPHI = 48, 20
 CUT = 4.0 * np.pi / 3.0                           # revolve 240 deg; a 120 deg wedge is cut away
 PHI = np.linspace(0.0, CUT, NPHI)
 UC, US = math.cos(CUT), math.sin(CUT)             # direction of the second cut plane
-GREY = [[0, "#8a8f98"], [1, "#8a8f98"]]
-STEEL = [[0, "#5b6068"], [1, "#5b6068"]]
+GREY, STEEL = "#8a8f98", "#5b6068"
 PLUME = [[0.0, "rgb(255,250,220)"], [0.25, "rgb(255,214,102)"], [0.6, "rgb(250,130,40)"], [1.0, "rgb(150,40,20)"]]
+SOLID_LIGHT = dict(ambient=0.7, diffuse=0.6, specular=0.2)
+
+N_FRAMES = 140         # requested animation frames (duplicates in the fast start-up merge: ~100 distinct)
+FRAME_MS = 60          # target time per frame during playback
+DOT_STEP = 0.12        # flow dots advance this fraction of their spacing per frame (small = smooth motion)
+
+
+def _f32(a):
+    return np.asarray(a, dtype=np.float32).ravel()
+
+
+def _faces(nr, nc):
+    """Triangle indices (i, j, k) for an nr x nc grid of vertices stored row by row."""
+    a, b = np.meshgrid(np.arange(nr - 1), np.arange(nc - 1), indexing="ij")
+    p = (a * nc + b).ravel()
+    return (np.concatenate([p, p + 1]).astype(np.int32), np.concatenate([p + 1, p + nc + 1]).astype(np.int32),
+            np.concatenate([p + nc, p + nc]).astype(np.int32))
+
+
+def _mesh(X, Y, Z, intensity=None, color=None, **kw):
+    """A gridded surface as a Mesh3d: colour by per-vertex `intensity` (with a colorscale) or one solid `color`."""
+    i, j, k = _faces(*np.shape(X))
+    m = dict(x=_f32(X), y=_f32(Y), z=_f32(Z), i=i, j=j, k=k, flatshading=False)
+    if intensity is not None:
+        m["intensity"] = _f32(intensity)
+    else:
+        m.update(color=color, hoverinfo="skip")
+    m.update(kw)
+    return go.Mesh3d(**m)
 
 
 def _revolve(x, r, phi=PHI):
@@ -51,10 +90,8 @@ def _cyl(xc, yc, z0, z1, rad, n=24):
     return X, Y, Z
 
 
-def _solid(X, Y, Z, colorscale, opacity=1.0, name=""):
-    return go.Surface(x=X, y=Y, z=Z, surfacecolor=np.zeros_like(Z), colorscale=colorscale, showscale=False,
-                      opacity=opacity, hoverinfo="skip", name=name, cmin=0, cmax=1,
-                      lighting=dict(ambient=0.7, diffuse=0.6, specular=0.2))
+def _solid(X, Y, Z, color, opacity=1.0, name=""):
+    return _mesh(X, Y, Z, color=color, opacity=opacity, name=name, lighting=SOLID_LIGHT)
 
 
 def _plume_xyz(x_exit, re, thrust_frac, pe, pa, supersonic, flowing, ns=18, nphi=24):
@@ -75,7 +112,7 @@ def _plume_xyz(x_exit, re, thrust_frac, pe, pa, supersonic, flowing, ns=18, nphi
     return X, Y, Z, np.outer(s, np.ones_like(ph))
 
 
-def build_scene(res, n_frames=48, height=760):
+def build_scene(res, n_frames=N_FRAMES, height=760):
     """Animated 3-D figure for a basic SimResult or a FullEngineResult."""
     cfg = res.config
     full = getattr(res, "kind", "basic") == "full"
@@ -118,19 +155,19 @@ def build_scene(res, n_frames=48, height=760):
     # inner flow surface (Mach)
     Xi, Yi, Zi = _revolve(x, r)
     mach0 = np.array(profs[k_show]["M"])
-    add(go.Surface(x=Xi, y=Yi, z=Zi, surfacecolor=np.outer(mach0, np.ones(NPHI)), colorscale="Turbo",
-                   cmin=0, cmax=M_max, name="Gas",
-                   colorbar=dict(title=dict(text="Mach", side="top"), len=0.30, y=0.84, x=1.0, thickness=14),
-                   hovertemplate="Gas Mach %{surfacecolor:.2f}<extra></extra>",
-                   lighting=dict(ambient=0.85, diffuse=0.4)), "flow")
+    add(_mesh(Xi, Yi, Zi, intensity=np.outer(mach0, np.ones(NPHI)), colorscale="Turbo",
+              cmin=0, cmax=M_max, name="Gas", showscale=True,
+              colorbar=dict(title=dict(text="Mach", side="top"), len=0.30, y=0.84, x=1.0, thickness=14),
+              hovertemplate="Gas Mach %{intensity:.2f}<extra></extra>",
+              lighting=dict(ambient=0.85, diffuse=0.4)), "flow")
     # the two cut planes folded into one sheet: wall -> axis -> wall
     Xp = np.column_stack([UC * r, np.zeros(NX), r])
     Yp = np.column_stack([US * r, np.zeros(NX), np.zeros(NX)])
     Zp = np.column_stack([-x, -x, -x])
-    add(go.Surface(x=Xp, y=Yp, z=Zp, surfacecolor=np.outer(mach0, np.ones(3)), colorscale="Turbo",
-                   cmin=0, cmax=M_max, showscale=False, name="Gas",
-                   hovertemplate="Gas Mach %{surfacecolor:.2f}<extra></extra>",
-                   lighting=dict(ambient=1.0, diffuse=0.0)), "plane")
+    add(_mesh(Xp, Yp, Zp, intensity=np.outer(mach0, np.ones(3)), colorscale="Turbo",
+              cmin=0, cmax=M_max, showscale=False, name="Gas",
+              hovertemplate="Gas Mach %{intensity:.2f}<extra></extra>",
+              lighting=dict(ambient=1.0, diffuse=0.0)), "plane")
 
     # outer skin
     Xo, Yo, Zo = _revolve(x, r_out)
@@ -138,11 +175,11 @@ def build_scene(res, n_frames=48, height=760):
         T_lo = min(cfg.propellant.fuel.T_tank, 250.0)
         twg = lambda k: np.interp(x, res.jackets[k].x, res.jackets[k].T_wg)
         T_hi = max(1.15 * cfg.jacket.T_wall_limit, 1.05 * float(twg(k_show).max()))
-        add(go.Surface(x=Xo, y=Yo, z=Zo, surfacecolor=np.outer(twg(k_show), np.ones(NPHI)), colorscale="Inferno",
-                       cmin=T_lo, cmax=T_hi, name="Wall",
-                       colorbar=dict(title=dict(text="Wall T [K]", side="top"), len=0.30, y=0.50, x=1.0, thickness=14),
-                       hovertemplate="Gas-side wall %{surfacecolor:.0f} K<extra></extra>",
-                       lighting=dict(ambient=0.8, diffuse=0.5)), "skin")
+        add(_mesh(Xo, Yo, Zo, intensity=np.outer(twg(k_show), np.ones(NPHI)), colorscale="Inferno",
+                  cmin=T_lo, cmax=T_hi, name="Wall", showscale=True,
+                  colorbar=dict(title=dict(text="Wall T [K]", side="top"), len=0.30, y=0.50, x=1.0, thickness=14),
+                  hovertemplate="Gas-side wall %{intensity:.0f} K<extra></extra>",
+                  lighting=dict(ambient=0.8, diffuse=0.5)), "skin")
     else:
         add(_solid(Xo, Yo, Zo, GREY, name="Wall"))
     # wall cut faces
@@ -150,13 +187,12 @@ def build_scene(res, n_frames=48, height=760):
         add(_solid(np.column_stack([cx * r, cx * r_out]), np.column_stack([cy * r, cy * r_out]),
                    np.column_stack([-x, -x]), STEEL))
     # injector head (flat disk closing the chamber)
-    rho = np.linspace(0, rc + skin, 6)
-    add(_solid(np.outer(rho, np.cos(PHI)), np.outer(rho, np.sin(PHI)), np.full((6, NPHI), -x_inj), STEEL,
+    rho = np.linspace(0, rc + skin, 4)
+    add(_solid(np.outer(rho, np.cos(PHI)), np.outer(rho, np.sin(PHI)), np.full((4, NPHI), -x_inj), STEEL,
                name="Injector"))
 
     # cooling channels drawn on the skin
     if regen:
-        n_draw = 14
         n_draw = 13
         ph_c = np.linspace(0.05, CUT - 0.05, n_draw)
         rr = r_out * 1.012
@@ -176,8 +212,8 @@ def build_scene(res, n_frames=48, height=760):
     def plume(k):
         return _plume_xyz(x_exit, re, res.thrust[k] / F_max, res.pe[k], pa, res.Me[k] > 1.0, res.mdot_out[k] > 0)
     Xq, Yq, Zq, Sq = plume(k_show)
-    add(go.Surface(x=Xq, y=Yq, z=Zq, surfacecolor=Sq, colorscale=PLUME, cmin=0, cmax=1, showscale=False,
-                   opacity=0.55, hoverinfo="skip", name="Exhaust", lighting=dict(ambient=1.0, diffuse=0.0)), "plume")
+    add(_mesh(Xq, Yq, Zq, intensity=Sq, colorscale=PLUME, cmin=0, cmax=1, showscale=False,
+              opacity=0.55, hoverinfo="skip", name="Exhaust", lighting=dict(ambient=1.0, diffuse=0.0)), "plume")
 
     # ---------------- feed system (symbolic) ----------------
     z_top = -x_inj
@@ -233,27 +269,34 @@ def build_scene(res, n_frames=48, height=760):
         pipes.append(([0, 0], [0, 0], [z_top + 0.7 * gap, z_top], "#d9822b"))
         label(0.0, 0.0, z_top + 0.7 * gap, "  propellant feed")
 
+    # all pipes in one trace (one draw call); per-vertex colours, None breaks the line between pipes
+    px_, py_, pz_, pc_ = [], [], [], []
     for xs, ys, zs, col in pipes:
-        add(go.Scatter3d(x=list(xs), y=list(ys), z=list(zs), mode="lines", line=dict(width=9, color=col),
+        px_ += list(xs) + [None]; py_ += list(ys) + [None]; pz_ += list(zs) + [None]
+        pc_ += [col] * len(xs) + [col]
+    if pipes:
+        add(go.Scatter3d(x=px_, y=py_, z=pz_, mode="lines", line=dict(width=9, color=pc_),
                          hoverinfo="skip", showlegend=False))
 
-    # tanks: translucent shell + liquid column that drains
+    # tanks: wireframe shell + liquid column that drains
     def level_surface(xc, yc, frac):
-        return _cyl(xc, yc, z_t0, z_t0 + max(float(frac), 0.002) * tank_h, 0.93 * tank_r)
+        return _cyl(xc, yc, z_t0, z_t0 + max(float(frac), 0.002) * tank_h, 0.93 * tank_r, n=20)
 
+    wx, wy, wz = [], [], []
     for key, xc, yc, col, frac, nm in tank_defs:
         # tank shell as a light wireframe (cheap to draw: translucent surfaces slow the animation down)
         ph_w = np.linspace(0, 2 * np.pi, 40)
-        wx, wy, wz = [], [], []
         for zz in (z_t0, z_t0 + tank_h):
             wx += list(xc + tank_r * np.cos(ph_w)) + [None]; wy += list(yc + tank_r * np.sin(ph_w)) + [None]
             wz += [zz] * 40 + [None]
         for ph in np.linspace(0, 2 * np.pi, 9)[:-1]:
             wx += [xc + tank_r * np.cos(ph)] * 2 + [None]; wy += [yc + tank_r * np.sin(ph)] * 2 + [None]
             wz += [z_t0, z_t0 + tank_h, None]
-        add(go.Scatter3d(x=wx, y=wy, z=wz, mode="lines", line=dict(width=2, color="#90a4ae"), hoverinfo="skip"))
-        add(_solid(*level_surface(xc, yc, frac[k_show]), [[0, col], [1, col]], opacity=0.9, name=nm), "lvl_" + key)
+        add(_solid(*level_surface(xc, yc, frac[k_show]), col, opacity=0.9, name=nm), "lvl_" + key)
         label(xc, yc, z_t0 + tank_h * 1.07, nm, "top center")
+    if tank_defs:
+        add(go.Scatter3d(x=wx, y=wy, z=wz, mode="lines", line=dict(width=2, color="#90a4ae"), hoverinfo="skip",
+                         showlegend=False))
 
     # valves
     def valve_colors(k):
@@ -340,36 +383,37 @@ def build_scene(res, n_frames=48, height=760):
                      marker=dict(size=3, color="#ffffff", line=dict(color="#263238", width=1))), "gdots")
 
     # ---------------- frames ----------------
-    def title(k):
-        s = f"t = {res.t[k]:.3f} s   |   p_c = {res.p_c[k]/1e5:.1f} bar   |   thrust = {res.thrust[k]/1e3:.2f} kN   |   {res.regime[k]}"
+    def readout(k):
+        """Live numbers for frame k, shown as the slider's current value (cheap to update, unlike the title)."""
+        s = f"t = {res.t[k]:.3f} s  ·  p_c {res.p_c[k]/1e5:.1f} bar  ·  thrust {res.thrust[k]/1e3:.2f} kN"
         if full:
-            s += (f"<br>O/F = {res.of_in[k]:.2f}   |   T_c = {res.T_c[k]:.0f} K   |   hottest wall = {res.T_wg_max[k]:.0f} K"
-                  f"   |   fuel at injector = {res.T_fuel_inj[k]:.0f} K") if res.mdot_in[k] > 1e-9 else "<br>valves closed"
-        return s
+            s += (f"  ·  O/F {res.of_in[k]:.2f}  ·  T_c {res.T_c[k]:.0f} K  ·  wall {res.T_wg_max[k]:.0f} K"
+                  f"  ·  fuel {res.T_fuel_inj[k]:.0f} K") if res.mdot_in[k] > 1e-9 else "  ·  valves closed"
+        return s + f"  ·  {res.regime[k]}"
 
     frames = []
     for n_f, k in enumerate(idx):
-        phase = (n_f * 0.21) % 1.0
+        phase = (n_f * DOT_STEP) % 1.0
         m = np.array(profs[k]["M"])
         data, tr = [], []
-        data.append(go.Surface(surfacecolor=np.outer(m, np.ones(NPHI)))); tr.append(dyn["flow"])
-        data.append(go.Surface(surfacecolor=np.outer(m, np.ones(3)))); tr.append(dyn["plane"])
+        data.append(go.Mesh3d(intensity=_f32(np.outer(m, np.ones(NPHI))))); tr.append(dyn["flow"])
+        data.append(go.Mesh3d(intensity=_f32(np.outer(m, np.ones(3))))); tr.append(dyn["plane"])
         if "skin" in dyn:
-            data.append(go.Surface(surfacecolor=np.outer(twg(k), np.ones(NPHI)))); tr.append(dyn["skin"])
+            data.append(go.Mesh3d(intensity=_f32(np.outer(twg(k), np.ones(NPHI))))); tr.append(dyn["skin"])
         if "chan" in dyn:
-            data.append(go.Scatter3d(line=dict(color=tcool(k)))); tr.append(dyn["chan"])
-        Xq, Yq, Zq, Sq = plume(k)
-        data.append(go.Surface(x=Xq, y=Yq, z=Zq, surfacecolor=Sq)); tr.append(dyn["plume"])
+            data.append(go.Scatter3d(line=dict(color=_f32(tcool(k))))); tr.append(dyn["chan"])
+        Xq, Yq, Zq, _ = plume(k)
+        data.append(go.Mesh3d(x=_f32(Xq), y=_f32(Yq), z=_f32(Zq))); tr.append(dyn["plume"])
         for key, xc, yc, col, frac, nm in tank_defs:
             Xl, Yl, Zl = level_surface(xc, yc, frac[k])
-            data.append(go.Surface(x=Xl, y=Yl, z=Zl)); tr.append(dyn["lvl_" + key])
+            data.append(go.Mesh3d(x=_f32(Xl), y=_f32(Yl), z=_f32(Zl))); tr.append(dyn["lvl_" + key])
         if "valves" in dyn:
             data.append(go.Scatter3d(marker=dict(color=valve_colors(k)))); tr.append(dyn["valves"])
         lx_, ly_, lz_, lc_ = liquid_dots(k, phase)
         data.append(go.Scatter3d(x=lx_, y=ly_, z=lz_, marker=dict(color=lc_))); tr.append(dyn["ldots"])
         gx_, gy_, gz_ = gas_dots(k, phase)
         data.append(go.Scatter3d(x=gx_, y=gy_, z=gz_)); tr.append(dyn["gdots"])
-        frames.append(go.Frame(name=str(k), data=data, traces=tr, layout=go.Layout(title_text=title(k))))
+        frames.append(go.Frame(name=str(k), data=data, traces=tr))
 
     # ---------------- layout ----------------
     z_min = -(x_exit + re * 5.2)
@@ -380,8 +424,11 @@ def build_scene(res, n_frames=48, height=760):
     ar = dict(x=1 / max(zr, 1), y=1 / max(zr, 1), z=zr / max(zr, 1))      # longest side = 1
     axis = dict(visible=False, showbackground=False)
     fig = go.Figure(data=traces, frames=frames)
+    play = dict(frame=dict(duration=FRAME_MS, redraw=True), mode="immediate", transition=dict(duration=0))
     fig.update_layout(
-        height=height, margin=dict(l=0, r=0, t=70, b=110), title=dict(text=title(k_show), font=dict(size=13), x=0.01),
+        height=height, margin=dict(l=0, r=0, t=36, b=150),
+        title=dict(text=("Full engine" if full else "Chamber + nozzle") + " · 3-D cutaway (drag to rotate)",
+                   font=dict(size=13), x=0.01),
         uirevision="keep", showlegend=False,
         scene=dict(xaxis=dict(range=rng["x"], **axis), yaxis=dict(range=rng["y"], **axis),
                    zaxis=dict(range=rng["z"], **axis), aspectmode="manual",
@@ -390,20 +437,22 @@ def build_scene(res, n_frames=48, height=760):
                                center=dict(x=0, y=0, z=0.0))),
         # Controls sit in the bottom margin, below the 3-D scene, so nothing is clipped.
         updatemenus=[dict(type="buttons", direction="left", showactive=False, x=0.0, y=0.0, xanchor="left",
-                          yanchor="top", pad=dict(l=10, t=62), font=dict(size=13),
+                          yanchor="top", pad=dict(l=10, t=96), font=dict(size=13),
                           bgcolor="#f0f2f6", bordercolor="#9aa0a6", buttons=[
                               dict(label="▶  Play from start", method="animate",
-                                   args=[None, dict(frame=dict(duration=140, redraw=True), fromcurrent=False,
-                                                    mode="immediate", transition=dict(duration=0))]),
+                                   args=[None, dict(play, fromcurrent=False)]),
                               dict(label="⏵  Resume", method="animate",
-                                   args=[None, dict(frame=dict(duration=140, redraw=True), fromcurrent=True,
-                                                    mode="immediate", transition=dict(duration=0))]),
+                                   args=[None, dict(play, fromcurrent=True)]),
                               dict(label="⏸  Pause", method="animate",
                                    args=[[None], dict(frame=dict(duration=0, redraw=False), mode="immediate",
                                                       transition=dict(duration=0))])])],
-        sliders=[dict(active=idx.index(k_show), x=0.02, len=0.96, y=0.0, yanchor="top", pad=dict(t=8, b=0),
-                      currentvalue=dict(visible=False), ticklen=4, font=dict(size=10),
-                      steps=[dict(label=(f"{res.t[k]:.2f} s" if i % max(1, len(idx) // 9) == 0 else ""), method="animate",
+        # Each step's label is that frame's readout; tick labels are hidden (transparent) and the active
+        # step's label is shown as the current value above the slider.
+        sliders=[dict(active=idx.index(k_show), x=0.02, len=0.96, y=0.0, yanchor="top", pad=dict(t=34, b=0),
+                      currentvalue=dict(visible=True, prefix="", xanchor="left", offset=8,
+                                        font=dict(size=12, color="#2c3e50")),
+                      ticklen=3, font=dict(size=1, color="rgba(0,0,0,0)"),
+                      steps=[dict(label=readout(k), method="animate",
                                   args=[[str(k)], dict(mode="immediate", frame=dict(duration=0, redraw=True),
-                                                       transition=dict(duration=0))]) for i, k in enumerate(idx)])])
+                                                       transition=dict(duration=0))]) for k in idx])])
     return fig

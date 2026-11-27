@@ -31,6 +31,74 @@ def time_history(results: list[SimResult], labels: list[str] | None = None, t_ma
     return fig
 
 
+def comparison_history(results, labels):
+    """Comparison Mode: six time histories (pressure, temperature, mass, thrust, work rate) for any mix of runs."""
+    from core.performance import jet_power, propellant_used
+    fig = make_subplots(rows=3, cols=2, shared_xaxes=True, vertical_spacing=0.09, horizontal_spacing=0.08,
+                        subplot_titles=("Chamber pressure [bar]", "Chamber temperature [K]",
+                                        "Gas mass in chamber [g]", "Propellant used [kg]",
+                                        "Thrust [kN]", "Jet kinetic power (work output rate) [MW]"))
+    for i, (r, lab) in enumerate(zip(results, labels)):
+        kw = dict(legendgroup=lab, line=dict(color=COLORS[i % len(COLORS)]))
+        panels = [(r.p_c / 1e5, 1, 1), (r.T_c, 1, 2), (r.m_c * 1000, 2, 1), (propellant_used(r), 2, 2),
+                  (r.thrust / 1e3, 3, 1), (jet_power(r) / 1e6, 3, 2)]
+        for j, (y, row, col) in enumerate(panels):
+            fig.add_trace(go.Scatter(x=r.t, y=y, name=lab, showlegend=j == 0, **kw), row, col)
+    fig.update_xaxes(title_text="t [s]", row=3)
+    fig.update_layout(height=720, margin=dict(l=40, r=20, t=40, b=40), legend=dict(orientation="h", y=-0.08))
+    return fig
+
+
+def energy_comparison(rows, labels):
+    """Comparison Mode: where the energy went over each whole run (grouped bars, one colour per run)."""
+    items = [("Enthalpy into nozzle", "Enthalpy into nozzle [MJ]"),
+             ("Jet kinetic energy (work output)", "Jet kinetic energy (work output) [MJ]"),
+             ("Pump work in", "Pump work [MJ]"),
+             ("Heat recycled by jacket", "Heat recycled by cooling jacket [MJ]")]
+    fig = go.Figure()
+    for i, (row, lab) in enumerate(zip(rows, labels)):
+        vals = [row.get(key) or 0.0 for _, key in items]
+        fig.add_trace(go.Bar(name=lab, x=[n for n, _ in items], y=vals, marker_color=COLORS[i % len(COLORS)],
+                             text=[f"{v:.2f}" for v in vals], textposition="outside"))
+    fig.update_layout(barmode="group", height=340, yaxis_title="Energy over the run [MJ]",
+                      margin=dict(l=40, r=20, t=20, b=40), legend=dict(orientation="h", y=1.12))
+    return fig
+
+
+def steady_vs_transient(r, sp):
+    """Transient chamber pressure and thrust with the steady-flow prediction drawn as dashed lines."""
+    fig = make_subplots(rows=1, cols=2, horizontal_spacing=0.1,
+                        subplot_titles=("Chamber pressure [bar]", "Thrust [kN]"))
+    for col, (y, ss, name) in enumerate(((r.p_c / 1e5, sp["p_c"] / 1e5, "p_c"),
+                                         (r.thrust / 1e3, sp["thrust"] / 1e3, "thrust")), start=1):
+        fig.add_trace(go.Scatter(x=r.t, y=y, name="transient (ODE)", showlegend=col == 1,
+                                 legendgroup="tr", line=dict(color=COLORS[0])), 1, col)
+        fig.add_trace(go.Scatter(x=[r.config.valve_open_time, r.config.valve_close_time], y=[ss, ss],
+                                 name="steady-flow prediction", showlegend=col == 1, legendgroup="ss", mode="lines",
+                                 line=dict(color=COLORS[1], dash="dash")), 1, col)
+    fig.update_xaxes(title_text="t [s]")
+    fig.update_layout(height=320, margin=dict(l=40, r=20, t=40, b=40), legend=dict(orientation="h", y=1.18))
+    return fig
+
+
+def basic_energy_bars(eb):
+    """Basic Lab energy balance over the whole run (chamber first law), in kJ."""
+    names = ["Enthalpy into chamber", "Enthalpy into nozzle", "→ jet kinetic energy (work output)",
+             "→ leaves as hot exhaust", "Heat lost through wall", "Change in chamber energy ΔU"]
+    keys = ["Enthalpy into chamber", "Enthalpy into nozzle", "Jet kinetic energy (work output)",
+            "Leaves as hot exhaust", "Heat lost through wall", "Change in chamber energy ΔU"]
+    vals = [eb[k] for k in keys]
+    big = max(abs(v) for v in vals) or 1.0
+    unit, f = ("MJ", 1e-3) if big >= 1e4 else ("kJ", 1.0)
+    vals = [v * f for v in vals]
+    fig = go.Figure(go.Bar(x=vals, y=names, orientation="h",
+                           marker_color=["#555", "#888", COLORS[0], COLORS[1], "#8e44ad", COLORS[2]],
+                           text=[f"{v:.3g} {unit}" for v in vals], textposition="auto"))
+    fig.update_layout(height=300, margin=dict(l=10, r=20, t=10, b=30), xaxis_title=f"Energy over the run [{unit}]",
+                      yaxis=dict(autorange="reversed"))
+    return fig
+
+
 def tank_history(r: SimResult):
     fig = make_subplots(rows=1, cols=2, subplot_titles=("Tank pressure [bar]", "Tank mass [kg]"))
     fig.add_trace(go.Scatter(x=r.t, y=r.p_t / 1e5, name="p_tank"), 1, 1)

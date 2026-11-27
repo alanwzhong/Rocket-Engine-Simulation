@@ -3,6 +3,7 @@ import math
 import os
 import sys
 
+import numpy as np
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -93,6 +94,55 @@ def test_valves_set_mixture_ratio():
     base = steady_operating_point(FullEngineConfig(P, NozzleGeometry(0.062, 6.0)))
     lean = steady_operating_point(FullEngineConfig(P, NozzleGeometry(0.062, 6.0), fuel_valve=0.5))
     assert lean["of"] > base["of"]
+
+
+# ---------------------------------------------------------------- comparison metrics
+from core.performance import comparison_metrics, jet_power
+
+
+@pytest.mark.parametrize("kind", ["basic", "blowdown", "full"])
+def test_comparison_metrics_are_physical(kind):
+    if kind == "full":
+        res = simulate_engine(FullEngineConfig(PROPELLANTS["LOX / Methane"], NozzleGeometry(0.062, 6.0)))
+    elif kind == "basic":
+        res = simulate(EngineConfig(GASES["LOX/RP-1 products (approx)"], NozzleGeometry(0.06, 8.0)))
+    else:
+        res = simulate(EngineConfig(GASES["Nitrogen (cold gas)"], NozzleGeometry(0.008, 20), feed_mode="blowdown",
+                                    chamber_volume=1e-4, valve_area=3e-5, valve_close_time=5, t_end=6,
+                                    ambient_pressure=0))
+    m = comparison_metrics(res)
+    # the jet cannot carry more energy than the enthalpy that entered the nozzle (first law)
+    assert 0.0 < m["Jet kinetic energy (work output) [MJ]"] < m["Enthalpy into nozzle [MJ]"]
+    assert 0.0 < m["Nozzle conversion efficiency [%]"] < 100.0
+    # ideal-nozzle check at one instant: ½ṁVe² from the exit Mach number equals ½·ṁ·Ve² from the nozzle solver
+    k = int(np.argmax(res.thrust))
+    gas = res.gases[k] if kind == "full" else res.config.gas
+    s = solve_nozzle(res.p_c[k], res.T_c[k], res.config.ambient_pressure, gas, res.config.nozzle)
+    assert jet_power(res)[k] == pytest.approx(0.5 * s.mdot * s.Ve ** 2, rel=1e-9)
+    # average Isp sits below the peak instantaneous Isp (start-up and shut-down drag it down)
+    assert m["Average Isp = I ÷ (m·g0) [s]"] <= res.isp.max() * 1.001
+
+
+@pytest.mark.parametrize("kind", ["basic", "full"])
+def test_transient_settles_to_steady_prediction(kind):
+    from core.performance import steady_vs_transient
+    if kind == "full":
+        res = simulate_engine(FullEngineConfig(PROPELLANTS["LOX / Methane"], NozzleGeometry(0.062, 6.0)))
+    else:
+        res = simulate(EngineConfig(GASES["LOX/RP-1 products (approx)"], NozzleGeometry(0.06, 8.0)))
+    sp, rows = steady_vs_transient(res)
+    assert sp is not None
+    for r in rows:     # by the end of a 2 s burn the chamber has long since settled
+        assert abs(r["Difference [%]"]) < 1.0, r
+
+
+def test_basic_energy_balance_closes():
+    from core.performance import energy_balance
+    res = simulate(EngineConfig(GASES["LOX/RP-1 products (approx)"], NozzleGeometry(0.06, 8.0), hA_wall=500.0))
+    eb = energy_balance(res)
+    assert eb["relative residual"] < 1e-6
+    assert eb["Heat lost through wall"] > 0
+    assert 0 < eb["Jet kinetic energy (work output)"] < eb["Enthalpy into nozzle"]
 
 
 # ---------------------------------------------------------------- missions

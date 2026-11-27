@@ -228,7 +228,8 @@ MISSIONS = {
                 "T_feed": 3500.0, "valve_open_time": 0.01, "valve_close_time": 0.12, "t_end": 0.15},
         evaluate=_eval_startup,
         hints=["Chamber volume is a transient storage term.",
-               "Show that the time constant τ = L*/(R·Γ·√T0) does not depend on p_c."],
+               "Filling time τ = m/ṁ = L*/(Γ·√(R·T0)): it depends on L*, not on p_c "
+               "(an adiabatic chamber fills about γ times faster than this)."],
         solution={"chamber_volume": 0.003}),
     "mixture": Mission(
         "mixture", "4 · Mixture-Ratio Tuning (Full Engine)",
