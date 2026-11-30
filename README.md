@@ -138,10 +138,10 @@ $$
 T_{\mathrm{aw,eff}} = T_{\mathrm{aw}} - \eta_f\,(T_{\mathrm{aw}} - T_{\mathrm{film}}), \qquad \eta_f = \frac{1}{1 + 0.05\,(s / D_t)\,F^{-0.8}}
 $$
 
-**Turbine** (gas generator sized so $\eta_m \dot{W}_t = \dot{W}_{\mathrm{pumps}}$):
+**Turbine** (gas generator sized for shaft power balance):
 
 $$
-\dot{W}_t = \eta_t\,\dot{m}_t\,c_p\,T_{\mathrm{in}}\left[1 - \mathrm{PR}^{-(\gamma - 1)/\gamma}\right], \qquad I_{\mathrm{sp,sys}} = \frac{F}{(\dot{m} + \dot{m}_{\mathrm{gg}})\,g_0}
+\dot{W}_t = \eta_t\,\dot{m}_t\,c_p\,T_{\mathrm{in}}\left[1 - \mathrm{PR}^{-(\gamma - 1)/\gamma}\right], \qquad \eta_m \dot{W}_t = \dot{W}_{\mathrm{pumps}}, \qquad I_{\mathrm{sp,sys}} = \frac{F}{(\dot{m} + \dot{m}_{\mathrm{gg}})\,g_0}
 $$
 
 **Atmosphere** (layer by layer):
