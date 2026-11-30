@@ -32,6 +32,7 @@ from .numerics import integrate, output_times
 from .gas import IdealGas, G0
 from .nozzle import NozzleGeometry, nozzle_mass_flow, solve_nozzle
 from .flow_devices import orifice_mass_flow
+from .atmosphere import ambient_at, altitude_at, pressure as atm_pressure
 
 
 @dataclass
@@ -65,6 +66,13 @@ class EngineConfig:
     valve_close_time: float = 2.0       # s
     t_end: float = 3.0                  # s
 
+    # optional prescribed climb (h_start, h_end) [m]; overrides ambient_pressure while it is set
+    climb: tuple | None = None
+
+    def __post_init__(self):
+        if self.climb:
+            self.ambient_pressure = atm_pressure(self.climb[0])
+
 
 @dataclass
 class SimResult:
@@ -90,6 +98,8 @@ class SimResult:
     E_out: np.ndarray
     Q: np.ndarray
     warnings: list = field(default_factory=list)
+    pa: np.ndarray | None = None          # Pa back pressure at each output time
+    altitude: np.ndarray | None = None    # m (nan unless climbing)
 
     kind = "basic"
 
@@ -131,7 +141,7 @@ def _rhs(t, y, cfg: EngineConfig):
     p_c = m_c * gas.R * T_c / cfg.chamber_volume
 
     mdot_in, T_in = _inflow(cfg, t, m_t, T_t, p_c)
-    mdot_out = nozzle_mass_flow(p_c, T_c, cfg.ambient_pressure, gas, cfg.nozzle)
+    mdot_out = nozzle_mass_flow(p_c, T_c, ambient_at(cfg, t), gas, cfg.nozzle)
     Qdot = -cfg.hA_wall * (T_c - cfg.T_wall)
 
     # chamber
@@ -184,8 +194,10 @@ def simulate(cfg: EngineConfig, n_out=600, rtol=1e-8, atol=1e-10) -> SimResult:
 
     # Post-process the quasi-steady nozzle at each output time
     thrust, isp, Me, pe, mdot_out, mdot_in, regime, warns = ([] for _ in range(8))
+    pa = np.array([ambient_at(cfg, tk) for tk in t])
+    alt = np.array([np.nan if altitude_at(cfg, tk) is None else altitude_at(cfg, tk) for tk in t])
     for k in range(t.size):
-        s = solve_nozzle(p_c[k], T_c[k], cfg.ambient_pressure, gas, cfg.nozzle)
+        s = solve_nozzle(p_c[k], T_c[k], pa[k], gas, cfg.nozzle)
         thrust.append(s.thrust); isp.append(s.isp); Me.append(s.Me); pe.append(s.pe)
         mdot_out.append(s.mdot); regime.append(s.regime)
         mi, _ = _inflow(cfg, t[k], m_t[k], T_t[k], p_c[k])
@@ -198,7 +210,7 @@ def simulate(cfg: EngineConfig, n_out=600, rtol=1e-8, atol=1e-10) -> SimResult:
 
     return SimResult(cfg, t, m_c, T_c, p_c, m_t, T_t, p_t,
                      np.array(mdot_in), np.array(mdot_out), np.array(thrust), np.array(isp),
-                     np.array(Me), np.array(pe), regime, M_in, M_out, E_in, E_out, Q, warns)
+                     np.array(Me), np.array(pe), regime, M_in, M_out, E_in, E_out, Q, warns, pa=pa, altitude=alt)
 
 
 def steady_chamber_pressure(cfg: EngineConfig):

@@ -94,8 +94,8 @@ def run_all(res: SimResult):
     k = int(np.argmax(res.p_c))
     checks = [chamber_mass_balance(res), chamber_energy_balance(res), system_mass_balance(res),
               steady_state_check(res),
-              nozzle_energy_check(res.p_c[k], res.T_c[k], cfg.ambient_pressure, cfg.gas, cfg.nozzle),
-              nozzle_mass_check(res.p_c[k], res.T_c[k], cfg.ambient_pressure, cfg.gas, cfg.nozzle)]
+              nozzle_energy_check(res.p_c[k], res.T_c[k], res.pa[k], cfg.gas, cfg.nozzle),
+              nozzle_mass_check(res.p_c[k], res.T_c[k], res.pa[k], cfg.gas, cfg.nozzle)]
     return [c for c in checks if c is not None]
 
 
@@ -108,9 +108,10 @@ def engine_checks(res):
     cfg = res.config
     out = []
 
-    total = res.m_ft + res.m_ot + res.m_c + res.M_out
+    total = res.m_ft + res.m_ot + res.m_c + res.M_out + res.M_gg
     rel = float(np.max(np.abs(total - total[0])) / total[0])
-    out.append({"check": "Tanks + chamber + exhaust mass conservation", "rel_error": rel, "passed": rel < 1e-6})
+    out.append({"check": "Tanks + chamber + exhaust " + ("+ gas generator " if cfg.turbopump.cycle == "gas_generator" else "")
+                + "mass conservation", "rel_error": rel, "passed": rel < 1e-6})
 
     dU = res.U[-1] - res.U[0]
     net = res.E_in[-1] - res.E_out[-1]
@@ -125,7 +126,7 @@ def engine_checks(res):
         rel = abs(q_cool - js.Q_total) / max(abs(js.Q_total), 1.0)
         out.append({"check": "Jacket: wall heat = fuel enthalpy rise", "rel_error": rel, "passed": rel < 1e-6})
 
-    ss = steady_operating_point(cfg)
+    ss = steady_operating_point(cfg, pa=res.pa[k])
     tanks_ok = res.m_ft[k] > 0.02 * cfg.m_fuel_tank0 and res.m_ot[k] > 0.02 * cfg.m_ox_tank0
     settled = res.burn_mask().sum() > 3 and abs(res.p_c[k] - res.p_c[k - 2]) < 1e-3 * res.p_c[k]
     if not (tanks_ok and settled):
@@ -135,12 +136,13 @@ def engine_checks(res):
         out.append({"check": "Steady p_c: ODE vs algebraic flow balance", "rel_error": rel, "passed": rel < 1e-2})
     prop = cfg.propellant
     if (ss is not None and res.burn_mask().any() and prop.of_min <= res.of_in[k] <= prop.of_max
+            and cfg.film_fraction == 0.0      # film fuel does not burn, so c*(O/F) no longer applies
             and res.regime[k].startswith(("Ideally", "Over-expanded", "Under-expanded", "Normal shock"))):
         # c* relation: p_c*At = mdot*c*   (choked nozzle, mixture ratio inside the combustion table)
         cstar = cfg.propellant.c_star(res.of_in[k])
         rel = abs(res.p_c[k] * cfg.nozzle.At - res.mdot_out[k] * cstar) / (res.p_c[k] * cfg.nozzle.At)
         out.append({"check": "p_c·A_t = ṁ·c* at steady state", "rel_error": rel, "passed": rel < 1e-2})
 
-    out.append(nozzle_energy_check(res.p_c[k], res.T_c[k], cfg.ambient_pressure, res.gases[k], cfg.nozzle))
-    out.append(nozzle_mass_check(res.p_c[k], res.T_c[k], cfg.ambient_pressure, res.gases[k], cfg.nozzle))
+    out.append(nozzle_energy_check(res.p_c[k], res.T_c[k], res.pa[k], res.gases[k], cfg.nozzle))
+    out.append(nozzle_mass_check(res.p_c[k], res.T_c[k], res.pa[k], res.gases[k], cfg.nozzle))
     return out

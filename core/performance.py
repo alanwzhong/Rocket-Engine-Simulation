@@ -39,8 +39,12 @@ def jet_power(res) -> np.ndarray:
 
 
 def propellant_used(res) -> np.ndarray:
-    """Cumulative propellant mass delivered to the chamber [kg] at every output time (pump, blowdown or full)."""
-    return res.M_in
+    """
+    Cumulative propellant mass that left the tanks [kg] at every output time: what reached the chamber,
+    plus (full engine, gas-generator cycle) what was burnt in the gas generator and dumped.
+    """
+    gg = getattr(res, "M_gg", None)
+    return res.M_in if gg is None else res.M_in + gg
 
 
 def end_of_burn_index(res) -> int:
@@ -61,20 +65,23 @@ def steady_prediction(res):
     """
     from .nozzle import solve_nozzle
     c = res.config
+    # back pressure at the comparison instant (differs from launch when the run climbs)
+    pa = float(res.pa[end_of_burn_index(res)]) if getattr(res, "pa", None) is not None else c.ambient_pressure
+    at = f" at {pa/1e5:.3f} bar back pressure" if getattr(c, "climb", None) else ""
     if getattr(res, "kind", "") == "full":
         from .engine import steady_operating_point
-        op = steady_operating_point(c)
+        op = steady_operating_point(c, pa=pa)
         if op is None:
             return None
         return {"p_c": op["p_c"], "T_c": op["T_c"], "thrust": op["nozzle"].thrust, "isp": op["nozzle"].isp,
-                "mdot": op["mdot_f"] + op["mdot_ox"], "note": "algebraic flow balance (valves fully open)"}
+                "mdot": op["mdot_f"] + op["mdot_ox"], "note": "algebraic flow balance (valves fully open)" + at}
     if c.feed_mode != "pump":
         return None
     from .transient import steady_chamber_pressure
     p = float(steady_chamber_pressure(c))
-    s = solve_nozzle(p, c.T_feed, c.ambient_pressure, c.gas, c.nozzle)
+    s = solve_nozzle(p, c.T_feed, pa, c.gas, c.nozzle)
     return {"p_c": p, "T_c": c.T_feed, "thrust": s.thrust, "isp": s.isp, "mdot": c.mdot_feed * c.throttle,
-            "note": "ṁ in = ṁ out, adiabatic chamber" + (" (ignores the wall heat loss)" if c.hA_wall > 0 else "")}
+            "note": "ṁ in = ṁ out, adiabatic chamber" + (" (ignores the wall heat loss)" if c.hA_wall > 0 else "") + at}
 
 
 def settling_time(res, p_target, tol=0.01):
@@ -136,7 +143,8 @@ def comparison_metrics(res) -> dict:
         # pressure and temperature
         "Peak chamber pressure [bar]": float(res.p_c.max()) / 1e5,
         "Peak chamber temperature [K]": float(res.T_c.max()),
-        "Ambient pressure [bar]": c.ambient_pressure / 1e5,
+        "Ambient pressure [bar]": (f"{res.pa.max()/1e5:.3f} → {res.pa.min()/1e5:.3f} (climb)"
+                                   if getattr(c, "climb", None) else c.ambient_pressure / 1e5),
         # mass and volume
         "Chamber volume [L]": c.chamber_volume * 1000,
         "Peak gas mass in chamber [g]": float(res.m_c.max()) * 1000,
@@ -153,14 +161,21 @@ def comparison_metrics(res) -> dict:
         "Peak jet power [MW]": float(P_jet.max()) / 1e6,
         "Nozzle conversion efficiency [%]": 100 * E_jet / E_noz if E_noz > 0 else None,
         "Pump work [MJ]": None,
+        "Turbine work [MJ]": None,
+        "Gas-generator propellant [kg]": None,
         "Heat lost through wall [kJ]": None,
         "Heat recycled by cooling jacket [MJ]": None,
+        "Film-cooling fraction [%]": None,
     }
     if full:
         fuel, ox = c.propellant.fuel, c.propellant.ox
         row["Tank volume [L]"] = 1000 * (c.m_fuel_tank0 / fuel.rho + c.m_ox_tank0 / ox.rho)
         row["Pump work [MJ]"] = float(_trapz(res.pump_power, res.t)) / 1e6
         row["Heat recycled by cooling jacket [MJ]"] = float(_trapz(res.Q_regen, res.t)) / 1e6
+        row["Film-cooling fraction [%]"] = 100 * c.film_fraction
+        if c.turbopump.active:
+            row["Turbine work [MJ]"] = float(_trapz(res.turbine_power, res.t)) / 1e6
+            row["Gas-generator propellant [kg]"] = float(res.M_gg[-1])
     else:
         if c.feed_mode == "blowdown":
             row["Tank volume [L]"] = c.tank_volume * 1000

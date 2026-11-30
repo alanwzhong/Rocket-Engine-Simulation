@@ -7,12 +7,14 @@ Mission mode. Each mission:
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Callable
 import numpy as np
 
-from core.gas import G0
-from core.nozzle import solve_nozzle, NozzleGeometry, critical_back_pressure_ratios
+from core.gas import G0, GASES, RP1_PRODUCTS
+from core.nozzle import solve_nozzle, critical_back_pressure_ratios
+
+_trapz = getattr(np, "trapezoid", None) or np.trapz  # numpy 1.x / 2.x compatible
 
 
 @dataclass
@@ -66,15 +68,15 @@ def steady_window(res):
 
 
 def ideal_isp(res, k):
-    """Isp of a perfectly expanded nozzle at the same p0, T0, pa (benchmark for scoring)."""
+    """Isp of a perfectly expanded nozzle (same shape, same p0, T0, pa) at instant k: the scoring benchmark."""
     c = res.config
-    p0, T0, pa = res.p_c[k], res.T_c[k], c.ambient_pressure
+    p0, T0, pa = res.p_c[k], res.T_c[k], res.pa[k]
     if pa <= 0:
         return None
-    g = c.gas.gamma
+    gas = res.gases[k] if getattr(res, "kind", "") == "full" else c.gas
     for eps in np.geomspace(1.01, 400, 400):
-        if critical_back_pressure_ratios(float(eps), g)[2] * p0 <= pa:
-            return solve_nozzle(p0, T0, pa, c.gas, NozzleGeometry(c.nozzle.throat_diameter, float(eps))).isp
+        if critical_back_pressure_ratios(float(eps), gas.gamma)[2] * p0 <= pa:
+            return solve_nozzle(p0, T0, pa, gas, replace(c.nozzle, expansion_ratio=float(eps))).isp
     return None
 
 
@@ -87,7 +89,7 @@ def _eval_booster(res):
     k = int(np.where(w)[0][-1])
     F, isp = float(res.thrust[w].mean()), float(res.isp[w].mean())
     isp_id = ideal_isp(res, k) or isp
-    pa = res.config.ambient_pressure
+    pa = res.pa[k]
     objs = [
         _ge("Steady thrust", F / 1e3, 15.0, "kN"),
         _le("Peak chamber pressure", res.p_c.max() / 1e5, 60.0, "bar"),
@@ -167,7 +169,7 @@ def _eval_mixture(res):
     k = res.steady_index()
     prop = c.propellant
     ofs = np.linspace(prop.of_min, prop.of_max, 80)
-    isps = [solve_nozzle(res.p_c[k], prop.flame_temperature(o), c.ambient_pressure, prop.products(o), c.nozzle).isp
+    isps = [solve_nozzle(res.p_c[k], prop.flame_temperature(o), res.pa[k], prop.products(o), c.nozzle).isp
             for o in ofs]
     best, of_best = max(isps), float(ofs[int(np.argmax(isps))])
     isp, F = float(res.isp[k]), float(res.thrust[k])
@@ -196,14 +198,46 @@ def _eval_cooling(res):
                     "A thinner wall conducts better. Taller channels add fin area."])
 
 
+CLIMB_ISP = 304.0
+
+
+def _eval_climb(res):
+    c = res.config
+    burn = np.where(res.stroke >= 1.0)[0]
+    if burn.size == 0:
+        burn = np.array([res.steady_index()])
+    used = res.total_propellant()
+    isp_avg = res.total_impulse / (used * G0) if used > 0 else 0.0
+    k0 = int(burn[0])
+    sep = float(np.min(res.pe[burn] / np.maximum(res.pa[burn], 1.0)))
+    full = all(res.regime[i].startswith(RUNNING_FULL) for i in burn)
+    objs = [
+        _ge("Average Isp over the climb (impulse ÷ propellant)", isp_avg, CLIMB_ISP, "s"),
+        _ge("No flow separation at any altitude (lowest pe / pa)", sep, 0.40, "", "{:.2f}"),
+        _ge("Thrust at lift-off", res.thrust[k0] / 1e3, 17.0, "kN"),
+        Objective("Nozzle flowing full all the way up", "supersonic exit, no internal shock",
+                  "yes" if full else "no", full),
+    ] + _full_limits(res)[:4]
+    # benchmark: a nozzle that adapts to be ideally expanded at every altitude
+    pick = burn[np.linspace(0, burn.size - 1, min(15, burn.size)).astype(int)]
+    ideal = [ideal_isp(res, int(i)) for i in pick]
+    ok = [(res.isp[i], iv) for i, iv in zip(pick, ideal) if iv]
+    eta = float(np.mean([a / b for a, b in ok])) if ok else 0.0
+    return _finish(objs, 100 * eta,
+                   f"Your Isp ÷ Isp of an ideally expanded (altitude-adaptive) nozzle, averaged over the climb = {100*eta:.1f}%",
+                   ["A small expansion ratio wastes Isp at altitude (under-expanded); a large one is over-expanded at "
+                    "sea level and the flow separates when pe drops below about 0.4·pa.",
+                    "Find the largest expansion ratio whose sea-level exit pressure is still above 0.4 atm."])
+
+
 MISSIONS = {
     "booster": Mission(
         "booster", "1 · Sea-Level Booster (Basic Lab)",
         "Design a LOX/RP-1 booster that delivers at least 15 kN of steady thrust at sea level with a fully "
         "supersonic, non-separated nozzle and chamber pressure no higher than 60 bar. "
         "**You control:** mass flow, chamber volume, throat diameter, expansion ratio.",
-        locked={"gas": "LOX/RP-1 products (approx)", "feed_mode": "pump", "ambient_pressure": 101325.0,
-                "T_feed": 3500.0, "valve_open_time": 0.05, "valve_close_time": 1.05, "t_end": 1.5},
+        locked={"gas": RP1_PRODUCTS, "feed_mode": "pump", "ambient_pressure": 101325.0,
+                "T_feed": GASES[RP1_PRODUCTS].T_typical, "valve_open_time": 0.05, "valve_close_time": 1.05, "t_end": 1.5},
         evaluate=_eval_booster,
         hints=["Thrust ≈ Cf · p0 · At. Which sliders set p0?", "Match exit pressure to ambient for the best Isp."],
         solution={"mdot_feed": 7.0, "expansion_ratio": 6.0}),
@@ -224,8 +258,8 @@ MISSIONS = {
         "Bring the chamber from ambient to 90% of its steady pressure (which must be 20–60 bar) within 5 ms of the "
         "valve opening, while keeping L* = Vc/At at 1.0 m or more. "
         "**You control:** mass flow, chamber volume, throat diameter.",
-        locked={"gas": "LOX/RP-1 products (approx)", "feed_mode": "pump", "ambient_pressure": 101325.0,
-                "T_feed": 3500.0, "valve_open_time": 0.01, "valve_close_time": 0.12, "t_end": 0.15},
+        locked={"gas": RP1_PRODUCTS, "feed_mode": "pump", "ambient_pressure": 101325.0,
+                "T_feed": GASES[RP1_PRODUCTS].T_typical, "valve_open_time": 0.01, "valve_close_time": 0.12, "t_end": 0.15},
         evaluate=_eval_startup,
         hints=["Chamber volume is a transient storage term.",
                "Filling time τ = m/ṁ = L*/(Γ·√(R·T0)): it depends on L*, not on p_c "
@@ -255,4 +289,17 @@ MISSIONS = {
         hints=["Thrust ≈ Cf·p_c·A_t: raise pump pressures, or enlarge the throat.",
                "Score rewards low pump power per kN: pressure drop is paid for by the pumps."],
         solution={"p_fuel_supply": 110e5, "p_ox_supply": 90e5}),
+    "climb": Mission(
+        "climb", "6 · Climb-Out Nozzle (Full Engine)",
+        "This LOX/methane engine fires for 4 s while the vehicle climbs from sea level to 25 km (a prescribed, "
+        "time-compressed ascent through the standard atmosphere). Pick a single fixed nozzle that averages at least "
+        f"{CLIMB_ISP:.0f} s of Isp over the climb, gives at least 17 kN at lift-off, and never lets the flow separate. "
+        "**You control:** the nozzle (expansion ratio, throat) and anything else that is not locked.",
+        locked={"propellant": "LOX / Methane", "climb": (0.0, 25_000.0), "cooling": "regen",
+                "valve_open_time": 0.05, "valve_close_time": 4.05, "t_end": 4.5},
+        evaluate=_eval_climb, kind="full",
+        hints=["Watch the regime change during the burn: over-expanded at lift-off, ideally expanded part-way up, "
+               "under-expanded at the top.",
+               "Summerfield criterion: the flow separates once the exit pressure falls below about 40% of ambient."],
+        solution={"expansion_ratio": 10.0}),
 }

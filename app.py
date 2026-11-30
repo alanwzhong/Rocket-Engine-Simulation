@@ -10,20 +10,24 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 
-from core.gas import GASES
+from core.gas import GASES, RP1_PRODUCTS
 from core.nozzle import NozzleGeometry, nozzle_profile
 from core.transient import EngineConfig, simulate, steady_chamber_pressure
 from core.combustion import PROPELLANTS
 from core.cooling import CoolingJacket, WALL_MATERIALS
 from core.engine import FullEngineConfig, simulate_engine, steady_operating_point
-from core import validation, performance
+from core.turbopump import Turbopump, CYCLES, DRIVE_GASES
+from core.atmosphere import pressure as atm_pressure
+from core import validation, performance, export, sweep
 from game.missions import MISSIONS
 from viz import plots, diagram, scene3d
 
 st.set_page_config(page_title="Rocket Engine Virtual Lab", layout="wide")
 
-AMBIENT_PRESETS = {"Sea level (1.013 bar)": 101325.0, "5 km (0.540 bar)": 54020.0,
-                   "10 km (0.265 bar)": 26500.0, "20 km (0.055 bar)": 5529.0, "Vacuum": 0.0}
+AMBIENT_PRESETS = {f"{lab} ({atm_pressure(h)/1e5:.3f} bar)": atm_pressure(h)
+                   for lab, h in [("Sea level", 0.0), ("5 km", 5000.0), ("10 km", 10000.0), ("20 km", 20000.0)]}
+AMBIENT_PRESETS["Vacuum"] = 0.0
+CLIMB = "Climb during the burn (standard atmosphere)"
 
 ss = st.session_state
 ss.setdefault("saved_runs", [])   # list of (label, result)
@@ -33,6 +37,25 @@ ss.setdefault("last_mission", None)
 
 # st.fragment (Streamlit >= 1.37) lets the "inspect an instant" slider rerun without rebuilding the 3-D scene
 fragment = getattr(st, "fragment", lambda f: f)
+
+
+# =====================================================================
+# Cached simulations: the same settings are never integrated twice. Results are shared, not copied
+# (cache_resource), so the cached 3-D scene for a result is reused as well. Nothing mutates a result.
+# =====================================================================
+@st.cache_resource(max_entries=32, show_spinner=False)
+def run_basic(cfg: EngineConfig):
+    return simulate(cfg)
+
+
+@st.cache_resource(max_entries=32, show_spinner=False)
+def run_full(cfg: FullEngineConfig):
+    return simulate_engine(cfg)
+
+
+@st.cache_data(max_entries=16, show_spinner=False)
+def run_sweep_cached(cfg: FullEngineConfig, param: str, values: tuple, transient: bool):
+    return sweep.run_sweep(cfg, param, values, transient)
 
 
 # =====================================================================
@@ -47,7 +70,7 @@ def basic_controls(prefix: str, locked: dict | None = None) -> EngineConfig:
     c.subheader("Propellant / working gas")
     gas_names = list(GASES)
     gname = c.selectbox("Gas model", gas_names, key=prefix + "gas",
-                        index=gas_names.index(locked.get("gas", gas_names[3])), disabled=L("gas"))
+                        index=gas_names.index(locked.get("gas", RP1_PRODUCTS)), disabled=L("gas"))
     gas = GASES[gname]
     feed_mode = c.radio("Feed system", ["pump", "blowdown"], key=prefix + "feed", horizontal=True,
                         index=["pump", "blowdown"].index(locked.get("feed_mode", "pump")), disabled=L("feed_mode"),
@@ -76,28 +99,57 @@ def basic_controls(prefix: str, locked: dict | None = None) -> EngineConfig:
     c.subheader("Nozzle")
     dt = c.slider("Throat diameter [mm]", 2.0, 200.0, 60.0 if feed_mode == "pump" else 8.0, 0.5, key=prefix + "dt")
     eps = c.slider("Expansion ratio Ae/At [-]", 1.0, 200.0, 8.0 if feed_mode == "pump" else 20.0, 0.5, key=prefix + "eps")
-    geom = NozzleGeometry(dt / 1000, eps)
+    geom = divergence_controls(c, prefix, dt / 1000, eps)
     c.caption(f"Exit diameter = {geom.exit_diameter*1000:.1f} mm")
 
-    pa, t_open, t_close, t_end = environment_controls(c, prefix, locked, 2.0)
-    return EngineConfig(nozzle=geom, ambient_pressure=pa, valve_open_time=t_open,
+    pa, climb, t_open, t_close, t_end = environment_controls(c, prefix, locked, 2.0)
+    return EngineConfig(nozzle=geom, ambient_pressure=pa, climb=climb, valve_open_time=t_open,
                         valve_close_time=t_close, t_end=t_end, **cfg)
+
+
+def divergence_controls(c, prefix, throat_diameter, eps, **geom_kw):
+    """Conical-nozzle half-angle and divergence loss; returns the NozzleGeometry."""
+    half = c.slider("Diverging half-angle α [deg]", 8.0, 30.0, 15.0, 0.5, key=prefix + "half",
+                    help="Cone half-angle of the diverging section. Smaller angles waste less momentum sideways "
+                         "but make a longer, heavier nozzle.")
+    loss = c.checkbox("Include divergence loss λ = (1 + cos α)/2", True, key=prefix + "divl",
+                      help="Untick to see the ideal, perfectly axial exit flow.")
+    geom = NozzleGeometry(throat_diameter, eps, half_angle_div_deg=half, divergence_loss=loss, **geom_kw)
+    c.caption(f"λ = {geom.divergence_factor:.4f}: {100*(1-geom.divergence_factor):.2f}% of the jet momentum leaves "
+              "sideways" if loss and eps > 1 else "λ = 1 (no divergence loss)")
+    return geom
 
 
 def environment_controls(c, prefix, locked, default_burn):
     c.subheader("Environment & timing")
-    if "ambient_pressure" in locked:
+    climb = None
+    if "climb" in locked:
+        climb = tuple(locked["climb"])
+        pa = atm_pressure(climb[0])
+        c.text_input("Ambient", f"climb {climb[0]/1000:.0f} → {climb[1]/1000:.0f} km (locked)", disabled=True,
+                     key=prefix + "pa_l")
+    elif "ambient_pressure" in locked:
         pa = locked["ambient_pressure"]
         c.text_input("Ambient pressure", f"{pa/1e5:.3f} bar (locked)", disabled=True, key=prefix + "pa_l")
     else:
-        pa = AMBIENT_PRESETS[c.selectbox("Ambient", list(AMBIENT_PRESETS), key=prefix + "pa")]
+        choice = c.selectbox("Ambient", list(AMBIENT_PRESETS) + [CLIMB], key=prefix + "pa")
+        if choice == CLIMB:
+            h0, h1 = c.slider("Altitude at ignition → at shutdown [km]", 0.0, 80.0, (0.0, 25.0), 0.5,
+                              key=prefix + "alt_range")
+            climb = (1000 * h0, 1000 * h1)
+            pa = atm_pressure(climb[0])
+            c.caption(f"Back pressure {atm_pressure(climb[0])/1e5:.3f} → {atm_pressure(climb[1])/1e5:.4f} bar. "
+                      "Altitude rises linearly while the valves are open: a time-compressed ascent, "
+                      "no vehicle dynamics.")
+        else:
+            pa = AMBIENT_PRESETS[choice]
     if "valve_close_time" in locked:
         t_open, t_close, t_end = locked["valve_open_time"], locked["valve_close_time"], locked["t_end"]
         c.caption(f"Burn schedule locked: valves open {t_open}–{t_close} s, simulated to {t_end} s")
     else:
         burn = c.slider("Burn duration [s]", 0.2, 20.0, default_burn, 0.1, key=prefix + "tb")
         t_open, t_close, t_end = 0.05, 0.05 + burn, 0.05 + burn * 1.25 + 0.2
-    return pa, t_open, t_close, t_end
+    return pa, climb, t_open, t_close, t_end
 
 
 # =====================================================================
@@ -121,6 +173,26 @@ def full_controls(prefix: str, locked: dict | None = None) -> FullEngineConfig:
                    1.0, key=prefix + "po", disabled=L("p_ox_supply")) * 1e5
     eta_p = c.slider("Pump efficiency [-]", 0.3, 0.9, 0.65, 0.05, key=prefix + "etap")
 
+    c.subheader("Turbopump (what drives the pumps)")
+    cycles = list(CYCLES)
+    cycle = c.selectbox("Power cycle", cycles, key=prefix + "cyc", format_func=CYCLES.get,
+                        index=cycles.index(locked.get("cycle", "none")), disabled=L("cycle"),
+                        help="None: the discharge pressures are simply imposed. Gas generator: burn a little extra "
+                             "propellant fuel-rich to spin the turbine, then dump it. Expander: the fuel heated in the "
+                             "cooling jacket spins the turbine on its way to the injector.")
+    eta_t, pr, t_in = 0.6, 20.0, 900.0
+    if cycle != "none":
+        eta_t = c.slider("Turbine efficiency [-]", 0.3, 0.85, 0.6, 0.05, key=prefix + "etat")
+        if cycle == "gas_generator":
+            pr = c.slider("Turbine pressure ratio [-]", 2.0, 40.0, 20.0, 0.5, key=prefix + "prgg")
+            t_in = c.slider("Turbine inlet temperature [K]", 600.0, 1200.0, 900.0, 10.0, key=prefix + "tin",
+                            help="Set by the gas-generator mixture ratio; limited by uncooled turbine blades.")
+        else:
+            pr = c.slider("Turbine pressure ratio [-]", 1.05, 3.0, 1.4, 0.05, key=prefix + "prex",
+                          help="The turbine sits in the fuel line: the fuel pump must supply this ratio times the "
+                               "injector inlet pressure.")
+    tp = Turbopump(cycle, eta_t, pr, t_in)
+
     c.subheader("Mixing valves")
     fv = c.slider("Fuel mixing valve opening [%]", 0, 100, 100, 1, key=prefix + "fv") / 100
     ov = c.slider("LOX mixing valve opening [%]", 0, 100, 100, 1, key=prefix + "ov") / 100
@@ -135,7 +207,7 @@ def full_controls(prefix: str, locked: dict | None = None) -> FullEngineConfig:
 
     c.subheader("Nozzle")
     eps = c.slider("Expansion ratio Ae/At [-]", 1.5, 100.0, 6.0, 0.5, key=prefix + "eps")
-    geom = NozzleGeometry(dt / 1000, eps, contraction_ratio=cr)
+    geom = divergence_controls(c, prefix, dt / 1000, eps, contraction_ratio=cr)
 
     c.subheader("Cooling jacket")
     modes = ["regen", "none"]
@@ -151,6 +223,8 @@ def full_controls(prefix: str, locked: dict | None = None) -> FullEngineConfig:
     wch = c.slider("Channel width [mm]", 0.5, 4.0, 1.2, 0.1, key=prefix + "wch", disabled=cooling == "none")
     hch = c.slider("Channel height [mm]", 0.5, 8.0, 2.5, 0.1, key=prefix + "hch", disabled=cooling == "none")
     jacket = CoolingJacket(nch, wch / 1000, hch / 1000, tw / 1000, mat)
+    film = c.slider("Film cooling: share of fuel sprayed on the wall [%]", 0, 25, 0, 1, key=prefix + "film",
+                    help="Film fuel shields the wall but does not burn, so it costs some Isp.") / 100
 
     c.subheader("Tanks")
     mft = c.slider("Fuel loaded [kg]", 1.0, 200.0, 20.0, 1.0, key=prefix + "mft")
@@ -163,13 +237,14 @@ def full_controls(prefix: str, locked: dict | None = None) -> FullEngineConfig:
         vo = st.slider("LOX valve Cd·A fully open [mm²]", 5.0, 400.0, 120.0, 1.0, key=prefix + "vo") * 1e-6
         ramp = st.slider("Valve stroke time [ms]", 5, 300, 50, 5, key=prefix + "ramp") / 1000
 
-    pa, t_open, t_close, t_end = environment_controls(c, prefix, locked, 2.0)
+    pa, climb, t_open, t_close, t_end = environment_controls(c, prefix, locked, 2.0)
     ramp = min(ramp, 0.45 * (t_close - t_open))
 
     cfg = FullEngineConfig(propellant=prop, nozzle=geom, chamber_volume=lstar * geom.At, ambient_pressure=pa,
                            p_fuel_supply=p_f, p_ox_supply=p_o, pump_efficiency=eta_p, fuel_valve=fv, ox_valve=ov,
                            valve_cda_fuel=vf, valve_cda_ox=vo, inj_cda_fuel=inj_f, inj_cda_ox=inj_o,
-                           cooling=cooling, jacket=jacket, m_fuel_tank0=mft, m_ox_tank0=mot,
+                           cooling=cooling, jacket=jacket, film_fraction=film, turbopump=tp,
+                           m_fuel_tank0=mft, m_ox_tank0=mot, climb=climb,
                            valve_open_time=t_open, valve_close_time=t_close, valve_ramp=ramp, t_end=t_end)
 
     # live prediction of where the engine will settle (algebraic flow balance, no ODE)
@@ -177,8 +252,12 @@ def full_controls(prefix: str, locked: dict | None = None) -> FullEngineConfig:
     if op is None:
         live.warning("With these settings the engine cannot run (no flow).")
     else:
-        live.info(f"Predicted steady point:  O/F = {op['of']:.2f} · p_c = {op['p_c']/1e5:.1f} bar · "
-                  f"ṁ = {op['mdot_f'] + op['mdot_ox']:.2f} kg/s")
+        msg = (f"Predicted steady point:  O/F = {op['of']:.2f} · p_c = {op['p_c']/1e5:.1f} bar · "
+               f"ṁ = {op['mdot_f'] + op['mdot_ox']:.2f} kg/s")
+        if tp.active:
+            msg += (f" · pumps {op['pump_power']/1e3:.0f} kW, turbine {op['turbine_power']/1e3:.0f} kW"
+                    if np.isfinite(op["mdot_gg"]) else " · gas generator cannot close the power balance")
+        live.info(msg)
     return cfg
 
 
@@ -194,6 +273,27 @@ def scene(res, key):
     st.caption("Drag to rotate · scroll to zoom. ▶ Play from start runs the whole burn (start-up and shutdown in slow motion); "
                "drag the slider to scrub. Moving dots show where propellant and gas are flowing. Chamber and nozzle are to scale; "
                "tanks, pumps, valves and pipes are symbolic.")
+
+
+def downloads(res, key):
+    """CSV downloads of a run: full time history and the summary numbers."""
+    with st.expander("⬇️ Download this run's data (CSV)"):
+        a, b = st.columns(2)
+        a.download_button("Time history (every output step)", export.to_csv(export.history_frame(res)),
+                          file_name=f"{key}_time_history.csv", mime="text/csv", key=key + "_dl_hist")
+        b.download_button("Summary (settings + design point)", export.to_csv(export.summary_frame(res)),
+                          file_name=f"{key}_summary.csv", mime="text/csv", key=key + "_dl_sum")
+        st.caption("Opens in Excel, MATLAB, or pandas (pd.read_csv). Columns carry their units.")
+
+
+def climb_section(res, key):
+    if not getattr(res.config, "climb", None):
+        return
+    st.markdown("#### Climb through the atmosphere")
+    st.plotly_chart(plots.climb_history(res), key=key + "_climb")
+    st.caption("A fixed nozzle is only ideally expanded at one altitude (where pe = pa). Below it the nozzle is "
+               "over-expanded and the exit flow is squeezed by oblique shocks; if pe falls under ~0.4·pa the flow "
+               "would separate from the wall. Above it the nozzle is under-expanded and Isp keeps rising as pa drops.")
 
 
 def validation_table(checks):
@@ -257,9 +357,9 @@ def show_basic(res, key="basic"):
     def inspect():
         st.markdown("#### Inspect an instant")
         k = st.slider("Time", 0, res.t.size - 1, k_peak, key=key + "_k", format="step %d")
-        st.caption(f"t = {res.t[k]:.3f} s · {res.regime[k]}")
+        st.caption(f"t = {res.t[k]:.3f} s · {res.regime[k]}" + altitude_note(res, k))
         st.plotly_chart(diagram.basic_schematic(res, k), key=key + "_sch")
-        prof = nozzle_profile(res.p_c[k], res.T_c[k], cfg.ambient_pressure, cfg.gas, cfg.nozzle, n=150)
+        prof = nozzle_profile(res.p_c[k], res.T_c[k], res.pa[k], cfg.gas, cfg.nozzle, n=150)
         st.plotly_chart(plots.nozzle_distributions(prof), key=key + "_dist")
     inspect()
 
@@ -267,10 +367,17 @@ def show_basic(res, key="basic"):
     st.plotly_chart(plots.time_history([res], ["this run"]), key=key + "_th")
     if cfg.feed_mode == "blowdown":
         st.plotly_chart(plots.tank_history(res), key=key + "_tank")
+    climb_section(res, key)
     basic_energy_section(res, key)
     steady_section(res, key)
     with st.expander("Validation: conservation & consistency checks"):
         validation_table(validation.run_all(res))
+    downloads(res, key)
+
+
+def altitude_note(res, k):
+    return (f" · altitude {res.altitude[k]/1000:.1f} km, pa = {res.pa[k]/1e5:.4f} bar"
+            if getattr(res.config, "climb", None) else "")
 
 
 def show_full(res, key="full"):
@@ -279,7 +386,9 @@ def show_full(res, key="full"):
     s = res.summary()
     m = st.columns(6)
     m[0].metric("Thrust", f"{s['Thrust [kN]']:.2f} kN")
-    m[1].metric("Isp", f"{s['Isp [s]']:.1f} s")
+    gg = cfg.turbopump.cycle == "gas_generator"
+    m[1].metric("Isp", f"{s['Isp [s]']:.1f} s", f"system {s['System Isp [s]']:.1f} s (incl. GG)" if gg else None,
+                delta_color="off")
     m[2].metric("Chamber", f"{s['p_c [bar]']:.1f} bar", f"{s['T_c [K]']:.0f} K", delta_color="off")
     m[3].metric("Mixture ratio O/F", f"{s['O/F']:.2f}")
     m[4].metric("Hottest wall", f"{s['Max wall T [K]']:.0f} K",
@@ -296,7 +405,7 @@ def show_full(res, key="full"):
     def inspect():
         st.markdown("#### Inspect an instant")
         k = st.slider("Time", 0, res.t.size - 1, k0, key=key + "_k", format="step %d")
-        st.caption(f"t = {res.t[k]:.3f} s · {res.regime[k]}")
+        st.caption(f"t = {res.t[k]:.3f} s · {res.regime[k]}" + altitude_note(res, k))
         st.plotly_chart(diagram.full_schematic(res, k), key=key + "_sch")
         a, b = st.columns([3, 2])
         a.markdown("**Through the wall** — hot gas → wall → fuel")
@@ -306,18 +415,21 @@ def show_full(res, key="full"):
         b.plotly_chart(plots.energy_bars(res, k), key=key + "_en")
         b.caption("The heat the wall takes from the gas returns to the chamber in the fuel, so regenerative "
                   "cooling costs pump power (pressure drop), not energy.")
-        prof = nozzle_profile(res.p_c[k], res.T_c[k], cfg.ambient_pressure, res.gases[k], cfg.nozzle, n=150)
+        prof = nozzle_profile(res.p_c[k], res.T_c[k], res.pa[k], res.gases[k], cfg.nozzle, n=150)
         st.plotly_chart(plots.nozzle_distributions(prof), key=key + "_dist")
     inspect()
 
     st.markdown("#### Time histories")
     st.plotly_chart(plots.engine_history(res), key=key + "_hist")
+    climb_section(res, key)
+    power_section(res, key)
     steady_section(res, key)
 
     st.markdown("#### Mixture-ratio performance map")
-    fig, _, _ = plots.of_sweep(cfg.propellant, res.p_c[k0], cfg.ambient_pressure, cfg.nozzle, res.of_in[k0])
+    fig, _, _ = plots.of_sweep(cfg.propellant, res.p_c[k0], res.pa[k0], cfg.nozzle, res.of_in[k0])
     st.plotly_chart(fig, key=key + "_of")
-    st.caption(f"Isp this engine would give at each O/F, at the same chamber pressure ({res.p_c[k0]/1e5:.1f} bar) and nozzle.")
+    st.caption(f"Isp this engine would give at each O/F, at the same chamber pressure ({res.p_c[k0]/1e5:.1f} bar) and nozzle."
+               + (" Film-cooling fuel is not included: it does not burn." if cfg.film_fraction > 0 else ""))
 
     with st.expander("Component table (steady part of the burn)"):
         fuel, ox = cfg.propellant.fuel, cfg.propellant.ox
@@ -325,17 +437,52 @@ def show_full(res, key="full"):
             ("Fuel pump", "SSSF", f"{res.mdot_f[k0]:.2f} kg/s, 3 → {cfg.p_fuel_supply/1e5:.0f} bar"),
             ("LOX pump", "SSSF", f"{res.mdot_ox[k0]:.2f} kg/s, 3 → {cfg.p_ox_supply/1e5:.0f} bar"),
             ("Both pumps", "SSSF", f"shaft power {res.pump_power[k0]/1e3:.1f} kW"),
+            ("Turbine", "SSSF", f"{CYCLES[cfg.turbopump.cycle]}: {res.turbine_power[k0]/1e3:.1f} kW, "
+                                f"PR {cfg.turbopump.pressure_ratio:.2f}"
+                                + (f", GG flow {res.mdot_gg[k0]:.3f} kg/s" if cfg.turbopump.cycle == "gas_generator" else "")),
             ("Cooling jacket", "SSSF heat exchanger",
              f"Q = {res.Q_regen[k0]/1e3:.0f} kW, fuel {fuel.T_tank:.0f} → {res.T_fuel_inj[k0]:.0f} K, "
              f"Δp = {res.dp_jacket[k0]/1e5:.1f} bar, v = {res.jackets[k0].velocity:.1f} m/s"),
-            ("Injector", "SSSF", f"Δp fuel {res.dp_inj_fuel[k0]/1e5:.1f} bar, LOX {res.dp_inj_ox[k0]/1e5:.1f} bar"),
+            ("Injector", "SSSF", f"Δp fuel {res.dp_inj_fuel[k0]/1e5:.1f} bar, LOX {res.dp_inj_ox[k0]/1e5:.1f} bar"
+                                 + (f", {100*cfg.film_fraction:.0f}% of fuel as wall film" if cfg.film_fraction else "")),
             ("Chamber", "Transient CV", f"{res.p_c[k0]/1e5:.1f} bar, {res.T_c[k0]:.0f} K, L* = {cfg.L_star:.2f} m"),
             ("Nozzle", "SSSF", f"{res.regime[k0]}, Me = {res.Me[k0]:.2f}, pe = {res.pe[k0]/1e5:.3f} bar"),
             ("Tanks", "Transient CV", f"fuel {res.m_ft[-1]:.1f} kg left, LOX {res.m_ot[-1]:.1f} kg left"),
         ]
+        if not cfg.turbopump.active:
+            rows = [r for r in rows if r[0] != "Turbine"]
         st.dataframe(pd.DataFrame(rows, columns=["Component", "Type", "Operating condition"]), hide_index=True)
     with st.expander("Validation: conservation & consistency checks"):
         validation_table(validation.engine_checks(res))
+    downloads(res, key)
+
+
+def power_section(res, key):
+    cfg = res.config
+    if not cfg.turbopump.active:
+        return
+    k = res.steady_index()
+    st.markdown("#### Turbopump power balance")
+    a, b = st.columns([3, 2])
+    a.plotly_chart(plots.power_balance_history(res), key=key + "_pwr")
+    b.latex(r"\dot W_{turbine} = \eta_t\,\dot m_t\,c_p T_{in}\left[1-PR^{-(\gamma-1)/\gamma}\right]")
+    b.latex(r"\dot W_{pumps} = \sum \dot m\,\Delta p / (\rho\,\eta_p)")
+    if cfg.turbopump.cycle == "gas_generator":
+        d = DRIVE_GASES[cfg.propellant.name]
+        frac = 100 * res.mdot_gg[k] / max(res.mdot_gg[k] + res.mdot_in[k], 1e-12)
+        b.markdown(f"- Gas generator burns **{res.mdot_gg[k]:.3f} kg/s** ({frac:.1f}% of all propellant) at "
+                   f"O/F {d['gg_of']:.2f}, {cfg.turbopump.T_inlet:.0f} K\n"
+                   f"- Engine Isp **{res.isp[k]:.1f} s** → system Isp **{res.isp_system[k]:.1f} s** once the dumped "
+                   "turbine exhaust is counted")
+        b.caption("Open cycle: the turbine gas does no useful work after the turbine, so every kg of it lowers the "
+                  "whole engine's Isp. Higher turbine pressure ratio or inlet temperature → less GG flow.")
+    else:
+        margin = res.turbine_power[k] - res.pump_power[k]
+        b.markdown(f"- Fuel enters the turbine at **{res.T_fuel_inj[k]:.0f} K** (heated in the jacket)\n"
+                   f"- Turbine **{res.turbine_power[k]/1e3:.1f} kW** vs pumps **{res.pump_power[k]/1e3:.1f} kW**: "
+                   + ("**cycle closes** ✅" if margin >= 0 else "**cycle does not close** ❌"))
+        b.caption("Closed cycle: no propellant is dumped, but the turbine can only use the heat the jacket picks up, "
+                  "which limits how high the chamber pressure can go.")
 
 
 def save_button(col, res, key):
@@ -358,6 +505,7 @@ An integrated **steady-flow + transient** system (AME 310, Part F). Pick a modul
 | **Free Play · Basic Lab** | Chamber + converging–diverging nozzle. Learn choking, shocks, over/under-expansion. |
 | **Free Play · Full Engine Lab** | Tanks → pumps → mixing valves → regenerative cooling jacket → injector → chamber → nozzle. |
 | **Mission Mode** | Engineering challenges, scored on efficiency and hardware limits. |
+| **Sweep Mode** | Vary one Full Engine input over a range and plot how Isp, thrust, wall temperature, pump power… respond. Export the table as CSV. |
 | **Comparison Mode** | Save runs from either lab and overlay them. |
 | **Assumptions** | The modeling assumptions behind every component. |
 
@@ -365,8 +513,10 @@ An integrated **steady-flow + transient** system (AME 310, Part F). Pick a modul
 to Comparison Mode. **Mission Mode** locks part of the design and scores what you do with the rest.
 
 **Transient control volumes** (mass and energy stored, changing in time): propellant tanks, combustion chamber.
-**Steady-flow devices** (solved quasi-steadily each instant): pumps, valves, cooling-jacket heat exchanger,
+**Steady-flow devices** (solved quasi-steadily each instant): pumps, turbine, valves, cooling-jacket heat exchanger,
 injector, nozzle.
+
+Every run can be downloaded as CSV (time history + summary) from the bottom of its results.
 """)
 
 
@@ -377,7 +527,7 @@ def page_basic():
     b1, b2, b3 = st.columns(3)
     if b1.button("🔥 Run simulation", type="primary"):
         with st.spinner("Integrating chamber ODEs…"):
-            ss.last_basic = simulate(cfg)
+            ss.last_basic = run_basic(cfg)
     if b2.button("Reset"):
         ss.last_basic = None
     if ss.last_basic is not None:
@@ -396,7 +546,7 @@ def page_full():
     b1, b2, b3 = st.columns(3)
     if b1.button("🔥 Ignite", type="primary"):
         with st.spinner("Simulating start-up, burn and shutdown…"):
-            ss.last_full = simulate_engine(cfg)
+            ss.last_full = run_full(cfg)
     if b2.button("Reset"):
         ss.last_full = None
     if ss.last_full is not None:
@@ -428,7 +578,7 @@ def page_missions():
     if st.button("🚀 Attempt mission", type="primary", key="attempt_" + key):
         with st.spinner("Running the simulation…"):
             try:
-                res = simulate_engine(cfg) if full else simulate(cfg)
+                res = run_full(cfg) if full else run_basic(cfg)
                 out = mis.evaluate(res)
             except Exception as e:                      # never leave the player with a stack trace
                 st.error(f"The simulation could not run with these settings: {e}")
@@ -500,6 +650,8 @@ def page_compare():
             fmt(b[k] - a[k]) if isinstance(a[k], (int, float)) and isinstance(b[k], (int, float)) else "—"
             for k in a]
     st.dataframe(table)
+    st.download_button("⬇️ Download this table (CSV)", export.to_csv(table.reset_index(names="Quantity")),
+                       file_name="comparison.csv", mime="text/csv", key="cmp_dl")
     with st.expander("Run settings and design-point values"):
         settings = {}
         for lab, r in zip(chosen, runs):
@@ -509,6 +661,50 @@ def page_compare():
     if st.button("Clear saved runs"):
         ss.saved_runs = []
         st.rerun()
+
+
+def page_sweep():
+    st.header("Sweep Mode · one input, many engines")
+    st.caption("The sidebar sets the baseline Full Engine. Pick one input to vary; every other setting stays as in the "
+               "sidebar. Each point is the steady operating point (algebraic flow balance, no ODE), so sweeps are fast.")
+    cfg = full_controls("sw_")
+    names = list(sweep.PARAMS)
+    c1, c2 = st.columns([2, 1])
+    param = c1.selectbox("Input to vary", names, key="sw_param")
+    p = sweep.PARAMS[param]
+    cur = float(p.current(cfg))
+    lo, hi = c1.slider("Range", float(p.lo), float(p.hi), (float(p.lo), float(p.hi)), key="sw_rng_" + param)
+    n = c2.slider("Points", 3, 40, 15, key="sw_n")
+    transient = c2.checkbox("Also run the transient for each point (slower)", key="sw_tr",
+                            help="Adds start-up rise time, total impulse and run-average Isp. Needed for inputs such "
+                                 "as L* that mostly matter during start-up.")
+    if param == "Turbine pressure ratio" and not cfg.turbopump.active:
+        st.info("Pick a gas-generator or expander cycle in the sidebar first: with no turbine this input does nothing.")
+    metrics_all = sweep.STEADY_METRICS + (sweep.TRANSIENT_METRICS if transient else [])
+    default = ["Isp [s]", "Thrust [kN]", "Max wall temperature [K]", "Pump power [kW]"]
+    metrics = st.multiselect("Plot", metrics_all, default=default + (["Rise time to 90% p_c [ms]"] if transient else []),
+                             key="sw_metrics")
+    vals = tuple(np.unique(np.round(np.linspace(lo, hi, n), 6)))
+    if p.integer:
+        vals = tuple(sorted({int(round(v)) for v in vals}))
+    with st.spinner(f"Solving {len(vals)} operating points…" + (" (with transients)" if transient else "")):
+        rows = run_sweep_cached(cfg, param, vals, transient)
+    st.caption(f"Sidebar value of this input: **{cur:g}**" if param != "Altitude [km]" else
+               "Altitude replaces the sidebar ambient pressure for every point.")
+    if metrics:
+        limits = {"Max wall temperature [K]": (cfg.jacket.T_wall_limit, "wall limit"),
+                  "Fuel out of jacket [K]": (cfg.propellant.fuel.T_limit, "fuel limit")}
+        st.plotly_chart(plots.sweep_figure(rows, param, metrics, limits), key="sw_fig")
+    bad = [r[param] for r in rows if not r["Channels fit"]]
+    if bad:
+        st.warning(f"Cooling channels do not fit around the throat at {param} = {', '.join(f'{v:g}' for v in bad)}.")
+    df = export.rows_frame(rows)
+    st.dataframe(df, hide_index=True)
+    st.download_button("⬇️ Download sweep (CSV)", export.to_csv(df), file_name="sweep.csv", mime="text/csv",
+                       key="sw_dl")
+    st.caption("Report ideas: O/F sweep (LOX valve) for peak Isp vs peak flame temperature · channel count or "
+               "height vs wall temperature and pump power · expansion ratio at several altitudes · film fraction vs "
+               "wall temperature and Isp cost · L* vs start-up time (tick the transient box).")
 
 
 def page_assumptions():
@@ -526,6 +722,13 @@ kinetic/potential energy neglected. Liquid propellants are incompressible with c
 
 **Pumps (SSSF)** — incompressible, W = ṁΔp/(ρη); discharge pressure is set directly. Tank pressure 3 bar.
 
+**Turbopump (SSSF)** — optional power cycle that drives the pumps. Turbine: adiabatic ideal gas,
+w = η_t c_p T_in [1 − PR^(−(γ−1)/γ)]. *Gas generator*: extra propellant burnt fuel-rich (representative drive-gas
+properties), drawn from the tanks and dumped; sized each instant so turbine power = pump power; its exhaust thrust is
+neglected. *Expander*: jacket-heated fuel (treated as ideal-gas vapour for the turbine, liquid for the line
+hydraulics) expands through a fixed pressure ratio in the fuel line. Power balance only: no shaft inertia, the pump
+pressures stay as set and the app reports whether the turbine could sustain them.
+
 **Mixing valves & injector (SSSF)** — orifices, Δp = ṁ²/(2ρ(C_dA)²); valve opening scales the area linearly.
 
 **Cooling jacket (SSSF heat exchanger)** — 1-D radial resistances: Bartz gas-side coefficient, wall conduction,
@@ -533,8 +736,20 @@ Dittus–Boelter coolant side with rib fin effect; Darcy friction for pressure d
 no boiling. Wall is quasi-steady (thin liner responds in ~10 ms). All wall heat is charged to the chamber and
 returned by the fuel, so it cancels in the chamber energy balance. Bartz is known to over-predict throat flux.
 
+**Film cooling** — a share F of the fuel is sprayed on the wall and does not burn: the core burns at a leaner O/F
+and the film joins the chamber gas as inert vapour (this is its Isp cost). The wall sees an effective recovery
+temperature T_aw − η_f (T_aw − T_film), with η_f = 1/(1 + 0.05 (s/D_t)/F^0.8) decaying with distance s from the
+injector: a simplified correlation for trends, not design.
+
 **Nozzle (SSSF)** — 1-D, steady, adiabatic, isentropic except one normal shock; quasi-steady coupling to the
-chamber (nozzle residence time ≪ chamber filling time); separation flagged, not modeled; no divergence loss.
+chamber (nozzle residence time ≪ chamber filling time); separation flagged, not modeled. Conical divergence loss:
+momentum thrust × λ = (1 + cos α)/2 (switchable in the sidebar).
+
+**Atmosphere** — U.S. Standard Atmosphere 1976 to 86 km (vacuum above). A *climb* is a prescribed linear altitude
+rise while the valves are open: a time-compressed ascent with no vehicle dynamics.
+
+**Basic Lab hot-gas presets** — flame temperature, molar mass and γ from the same Cantera equilibrium table as the
+Full Engine Lab, at a typical mixture ratio.
 
 **No reverse flow** through valves, injector or nozzle.
 
@@ -544,7 +759,8 @@ relations + Brent root finding; steady operating point from an algebraic flow ba
 
 
 PAGES = {"Main Menu": page_menu, "Free Play · Basic Lab": page_basic, "Free Play · Full Engine Lab": page_full,
-         "Mission Mode": page_missions, "Comparison Mode": page_compare, "Assumptions": page_assumptions}
+         "Mission Mode": page_missions, "Sweep Mode": page_sweep, "Comparison Mode": page_compare,
+         "Assumptions": page_assumptions}
 page = st.sidebar.radio("Module", list(PAGES))
 page_scoreboard_sidebar()
 st.sidebar.divider()

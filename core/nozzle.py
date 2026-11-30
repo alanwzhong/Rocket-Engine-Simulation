@@ -10,7 +10,11 @@ ASSUMPTIONS
 * 1-D, steady, adiabatic, no shaft work, calorically perfect ideal gas.
 * Isentropic everywhere except across a single normal shock.
 * Chamber velocity negligible -> chamber static state = stagnation state.
-* Exit flow is axial (no divergence-loss factor yet -- TODO: lambda = (1+cos a)/2).
+* Conical diverging section: the exit flow leaves radially from a virtual apex, so only
+  part of the jet momentum is axial. Momentum thrust is multiplied by the divergence
+  factor lambda = (1 + cos a)/2 (a = diverging half-angle; 15 deg -> 0.983). The pressure
+  thrust (pe - pa)*Ae acts on the exit plane and is not reduced. Mass flow, exit state and
+  the energy balance are unaffected (the loss is a direction, not an energy, loss).
 * Overexpanded flow separation is NOT modeled; it is only flagged
   (Summerfield criterion pe < ~0.4 pa).
 """
@@ -95,6 +99,14 @@ class NozzleGeometry:
     contraction_ratio: float = 4.0  # A_chamber/At, used for drawing only
     half_angle_div_deg: float = 15.0
     half_angle_conv_deg: float = 30.0
+    divergence_loss: bool = True    # apply lambda = (1 + cos a)/2 to the momentum thrust
+
+    @property
+    def divergence_factor(self):
+        """Fraction of the exit momentum that is axial for a conical nozzle (1 for a converging-only nozzle)."""
+        if not self.divergence_loss or self.expansion_ratio <= 1.0 + 1e-9:
+            return 1.0
+        return 0.5 * (1.0 + math.cos(math.radians(self.half_angle_div_deg)))
 
     @property
     def At(self):
@@ -215,7 +227,7 @@ def solve_nozzle(p0, T0, pb, gas: IdealGas, geom: NozzleGeometry) -> NozzleSolut
         else:
             sol.regime = "Under-expanded (expansion fans outside)"
 
-    sol.thrust = sol.mdot * sol.Ve + (sol.pe - pb) * Ae
+    sol.thrust = geom.divergence_factor * sol.mdot * sol.Ve + (sol.pe - pb) * Ae
     sol.isp = sol.thrust / (sol.mdot * G0) if sol.mdot > 0 else 0.0
     sol.cf = sol.thrust / (p0 * At)
     return sol

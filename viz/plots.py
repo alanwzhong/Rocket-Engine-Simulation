@@ -208,3 +208,63 @@ def energy_bars(r, k):
     fig.update_layout(height=260, margin=dict(l=10, r=20, t=10, b=30), xaxis_title="Power [MW]",
                       yaxis=dict(autorange="reversed"))
     return fig
+
+
+# ==========================================================================
+# Climb, power cycle, sweeps
+# ==========================================================================
+def climb_history(r):
+    """Altitude, back pressure vs exit pressure, and Isp during a climbing burn."""
+    burn = r.mdot_out > 0
+    fig = make_subplots(rows=1, cols=3, horizontal_spacing=0.08,
+                        subplot_titles=("Altitude [km]", "Exit vs ambient pressure [bar]", "Isp [s]"))
+    fig.add_trace(go.Scatter(x=r.t, y=r.altitude / 1000, name="altitude", line=dict(color=COLORS[2])), 1, 1)
+    fig.add_trace(go.Scatter(x=r.t, y=r.pa / 1e5, name="ambient pa", line=dict(color="#444")), 1, 2)
+    fig.add_trace(go.Scatter(x=r.t[burn], y=r.pe[burn] / 1e5, name="nozzle exit pe", line=dict(color=COLORS[1])), 1, 2)
+    fig.add_trace(go.Scatter(x=r.t, y=0.4 * r.pa / 1e5, name="separation line 0.4·pa",
+                             line=dict(color="#444", dash="dot")), 1, 2)
+    fig.add_trace(go.Scatter(x=r.t[burn], y=r.isp[burn], name="Isp", line=dict(color=COLORS[0])), 1, 3)
+    fig.update_yaxes(type="log", row=1, col=2)
+    fig.update_xaxes(title_text="t [s]")
+    fig.update_layout(height=320, margin=dict(l=40, r=20, t=40, b=40), legend=dict(orientation="h", y=-0.25))
+    return fig
+
+
+def power_balance_history(r):
+    """Pump shaft power vs turbine power (and GG flow) over the run."""
+    fig = make_subplots(rows=1, cols=2, horizontal_spacing=0.1,
+                        subplot_titles=("Shaft power [kW]", "Gas-generator flow [kg/s]"
+                                        if r.config.turbopump.cycle == "gas_generator" else "Isp [s]"))
+    fig.add_trace(go.Scatter(x=r.t, y=r.pump_power / 1e3, name="pumps need", line=dict(color="#17a398")), 1, 1)
+    fig.add_trace(go.Scatter(x=r.t, y=r.turbine_power / 1e3, name="turbine gives",
+                             line=dict(color=COLORS[1], dash="dash")), 1, 1)
+    if r.config.turbopump.cycle == "gas_generator":
+        fig.add_trace(go.Scatter(x=r.t, y=r.mdot_gg, name="GG flow", line=dict(color="#8e44ad")), 1, 2)
+    else:
+        b = r.mdot_out > 0
+        fig.add_trace(go.Scatter(x=r.t[b], y=r.isp[b], name="Isp", line=dict(color=COLORS[0])), 1, 2)
+    fig.update_xaxes(title_text="t [s]")
+    fig.update_layout(height=300, margin=dict(l=40, r=20, t=40, b=40), legend=dict(orientation="h", y=-0.3))
+    return fig
+
+
+def sweep_figure(rows, param, metrics, limits=None):
+    """Small multiples: each chosen metric against the swept parameter."""
+    import math
+    n = len(metrics)
+    cols = 2 if n > 1 else 1
+    nrows = math.ceil(n / cols)
+    fig = make_subplots(rows=nrows, cols=cols, subplot_titles=metrics, vertical_spacing=0.32 / max(nrows, 1),
+                        horizontal_spacing=0.1)
+    x = [r[param] for r in rows]
+    limits = limits or {}
+    for i, m in enumerate(metrics):
+        row, col = i // cols + 1, i % cols + 1
+        fig.add_trace(go.Scatter(x=x, y=[r.get(m) for r in rows], mode="lines+markers", name=m,
+                                 line=dict(color=COLORS[0]), marker=dict(size=5), showlegend=False), row, col)
+        if m in limits:
+            fig.add_hline(y=limits[m][0], line=dict(color="#8e44ad", dash="dash"), row=row, col=col,
+                          annotation_text=limits[m][1], annotation_font_size=10)
+    fig.update_xaxes(title_text=param, row=nrows)
+    fig.update_layout(height=max(300, 260 * nrows), margin=dict(l=40, r=20, t=40, b=50))
+    return fig

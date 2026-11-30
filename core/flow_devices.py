@@ -5,9 +5,8 @@ Valve / orifice: adiabatic throttling (h_in = h_out), compressible orifice
 equation with discharge coefficient Cd. Chokes when p_down/p_up falls below
 the critical ratio (2/(g+1))^(g/(g-1)).
 
-TODO ideas for more SSSF components:
-  * turbopump (pump + turbine power balance) for a pump-fed engine
-  * regenerative cooling jacket as a heat exchanger (heats propellant, cools wall)
+The turbine that drives the pumps is in core/turbopump.py; the regenerative cooling
+jacket (a heat exchanger) is in core/cooling.py.
 """
 from __future__ import annotations
 import math

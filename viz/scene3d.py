@@ -120,7 +120,7 @@ def build_scene(res, n_frames=N_FRAMES, height=760):
     Lc = chamber_length(geom, cfg.chamber_volume)
     if not full:   # basic lab: the chamber is just a volume, so draw a compact one
         Lc = min(Lc, 1.2 * geom.throat_diameter * math.sqrt(geom.contraction_ratio))
-    pa = cfg.ambient_pressure
+    pa = res.pa                                       # back pressure per output time (changes in a climb)
     regen = full and cfg.cooling == "regen"
 
     # ---------------- frames to show ----------------
@@ -136,7 +136,7 @@ def build_scene(res, n_frames=N_FRAMES, height=760):
     def gas_at(k):
         return res.gases[k] if full else cfg.gas
 
-    profs = {k: nozzle_profile(res.p_c[k], res.T_c[k], pa, gas_at(k), geom, n=NX, chamber_length=Lc) for k in idx}
+    profs = {k: nozzle_profile(res.p_c[k], res.T_c[k], pa[k], gas_at(k), geom, n=NX, chamber_length=Lc) for k in idx}
     x = np.array(profs[idx[0]]["x"]); r = np.array(profs[idx[0]]["r"])
     rt, rc, re = geom.throat_diameter / 2, r[0], r[-1]
     x_inj, x_exit = x[0], x[-1]
@@ -210,7 +210,7 @@ def build_scene(res, n_frames=N_FRAMES, height=760):
 
     # plume
     def plume(k):
-        return _plume_xyz(x_exit, re, res.thrust[k] / F_max, res.pe[k], pa, res.Me[k] > 1.0, res.mdot_out[k] > 0)
+        return _plume_xyz(x_exit, re, res.thrust[k] / F_max, res.pe[k], pa[k], res.Me[k] > 1.0, res.mdot_out[k] > 0)
     Xq, Yq, Zq, Sq = plume(k_show)
     add(_mesh(Xq, Yq, Zq, intensity=Sq, colorscale=PLUME, cmin=0, cmax=1, showscale=False,
               opacity=0.55, hoverinfo="skip", name="Exhaust", lighting=dict(ambient=1.0, diffuse=0.0)), "plume")
@@ -386,6 +386,8 @@ def build_scene(res, n_frames=N_FRAMES, height=760):
     def readout(k):
         """Live numbers for frame k, shown as the slider's current value (cheap to update, unlike the title)."""
         s = f"t = {res.t[k]:.3f} s  ·  p_c {res.p_c[k]/1e5:.1f} bar  ·  thrust {res.thrust[k]/1e3:.2f} kN"
+        if getattr(cfg, "climb", None):
+            s += f"  ·  altitude {res.altitude[k]/1000:.1f} km (pa {res.pa[k]/1e5:.3f} bar)"
         if full:
             s += (f"  ·  O/F {res.of_in[k]:.2f}  ·  T_c {res.T_c[k]:.0f} K  ·  wall {res.T_wg_max[k]:.0f} K"
                   f"  ·  fuel {res.T_fuel_inj[k]:.0f} K") if res.mdot_in[k] > 1e-9 else "  ·  valves closed"

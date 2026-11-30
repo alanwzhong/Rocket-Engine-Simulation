@@ -23,6 +23,22 @@ ASSUMPTIONS
 * After the valves shut, heat soak-back from residual gas into the wall is not modeled.
 * Channels have constant width/height along the engine; all fuel passes through them.
 * The small heat loss does not alter the nozzle gas dynamics (Q << mdot*h0).
+
+FILM COOLING (optional)
+-----------------------
+A fraction F of the fuel is sprayed along the wall at the injector. It forms a cool layer
+between the hot core and the wall, so the wall sees an effective recovery temperature
+   T_aw,film = T_aw - eta_f(s) * (T_aw - T_film)
+The film is fuel from the injector manifold; it is taken to be at the local coolant temperature
+in the channels behind the wall (T_FILM = 300 K when there is no jacket). A perfect film
+(eta_f = 1) therefore makes the wall adiabatic; it never drives heat back into the coolant.
+with a film effectiveness that decays with wetted distance s from the injector as the film
+mixes into the core:
+   eta_f(s) = 1 / (1 + K_FILM * (s/D_t) / F^0.8)
+This is a simplified entrainment-type correlation (same form as slot-film models, constant
+tuned so a 5-10 % film gives eta_f ~ 0.3-0.45 at the throat of a typical chamber); use it for
+trends, not design. The film fuel's cost is paid in the chamber (core/engine.py): it does not
+burn, so the core runs leaner and the mixed chamber gas is cooler, which lowers c* and Isp.
 """
 from __future__ import annotations
 
@@ -34,6 +50,18 @@ import numpy as np
 from .gas import IdealGas
 from .nozzle import NozzleGeometry, engine_contour, mach_from_area_ratio, T0_over_T, choked_mass_flux_parameter
 from .combustion import Liquid
+
+K_FILM = 0.05        # film decay constant (see module docstring)
+T_FILM = 300.0       # K, effective temperature of the evaporated film layer
+
+
+def film_effectiveness(x, r, throat_diameter, film_fraction):
+    """eta_f at each station: 1 at the injector, decaying downstream; 0 with no film."""
+    if film_fraction <= 0.0:
+        return np.zeros_like(x)
+    s = np.concatenate([[0.0], np.cumsum(np.hypot(np.diff(x), np.diff(r)))])
+    return 1.0 / (1.0 + K_FILM * (s / throat_diameter) / film_fraction ** 0.8)
+
 
 # name: (thermal conductivity W/m-K, max service temperature K)
 WALL_MATERIALS = {
@@ -147,11 +175,12 @@ def jacket_K(jacket: CoolingJacket, coolant: Liquid, length: float, mdot: float)
 
 def solve_jacket(geom: NozzleGeometry, chamber_len: float, jacket: CoolingJacket, coolant: Liquid,
                  gas: IdealGas, p0: float, T0: float, mdot_cool: float, flowing: bool = True,
-                 n: int = 60, cooled: bool = True) -> JacketSolution:
+                 n: int = 60, cooled: bool = True, film_fraction: float = 0.0) -> JacketSolution:
     """
     Wall temperatures, heat flux and coolant heating along the engine.
     `flowing`: False when there is no hot-gas flow (heat transfer switched off).
     `cooled` : False = no jacket; the wall floats up to the adiabatic-wall temperature.
+    `film_fraction`: share of the fuel injected as a wall film (lowers the effective T_aw).
     """
     g = gas.gamma
     x, r, M, dA = _stations(_geom_key(geom), chamber_len, n, round(g, 3))
@@ -160,6 +189,7 @@ def solve_jacket(geom: NozzleGeometry, chamber_len: float, jacket: CoolingJacket
     rec = Pr_g ** (1.0 / 3.0)
     fac = 1.0 + 0.5 * (g - 1.0) * M * M
     T_aw = T0 * (1.0 + rec * 0.5 * (g - 1.0) * M * M) / fac
+    eta_f = film_effectiveness(x, r, geom.throat_diameter, film_fraction if flowing else 0.0)
 
     # ---- coolant side ----
     A_flow = jacket.flow_area
@@ -194,6 +224,7 @@ def solve_jacket(geom: NozzleGeometry, chamber_len: float, jacket: CoolingJacket
             # no heat sink: wall reaches the recovery temperature
             sig = 1.0 / ((0.5 * fac + 0.5) ** 0.68 * fac ** 0.12)
             h_g = bartz0 * area_term * sig
+            T_aw = T_aw - eta_f * np.maximum(T_aw - T_FILM, 0.0)
             T_wg = T_aw.copy(); T_wc = T_aw.copy()
         else:
             Tc = coolant.T_tank
@@ -207,6 +238,7 @@ def solve_jacket(geom: NozzleGeometry, chamber_len: float, jacket: CoolingJacket
             eta_fin = np.tanh(mL) / np.maximum(mL, 1e-9)
             h_c_eff = h_c * (jacket.channel_width + 2.0 * eta_fin * jacket.channel_height) / pitch
             for i in range(len(x) - 1, -1, -1):      # march from nozzle exit to injector
+                T_aw[i] -= eta_f[i] * max(T_aw[i] - Tc, 0.0)     # film at the local coolant temperature
                 Twg = 0.5 * (T_aw[i] + Tc)
                 for _ in range(4):                   # fixed point on the Bartz property correction
                     sig = 1.0 / ((0.5 * max(Twg, 1.0) / T0 * fac[i] + 0.5) ** 0.68 * fac[i] ** 0.12)

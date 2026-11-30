@@ -144,7 +144,7 @@ def inv_expansion():
 
 # ---------------------------------------------------------------- investigation 5
 def inv_lstar():
-    gas = GASES["LOX/RP-1 products (approx)"]
+    gas = GASES["LOX/RP-1 products (O/F 2.4)"]
     geom = NozzleGeometry(0.06, 8.0)
     G = math.sqrt(gas.gamma) * (2 / (gas.gamma + 1)) ** ((gas.gamma + 1) / (2 * (gas.gamma - 1)))
     rows = []
@@ -169,7 +169,7 @@ def comparison_propellants():
         cfg = base_cfg(propellant=prop)
         res = simulate_engine(cfg)
         s = res.summary()
-        out.append({"propellant": name, **{k: (v if isinstance(v, str) else float(v)) for k, v in s.items()},
+        out.append({"propellant": name, **{k: (v if v is None or isinstance(v, str) else float(v)) for k, v in s.items()},
                     "warnings": res.warnings})
     return out
 
@@ -204,7 +204,7 @@ def validation_all():
             for c in validation.engine_checks(res):
                 out["engine"].append({"case": f"{name}, {cooling}", "check": c["check"],
                                       "rel_error": float(c["rel_error"]), "passed": bool(c["passed"])})
-    pump = EngineConfig(GASES["LOX/RP-1 products (approx)"], NozzleGeometry(0.06, 8.0))
+    pump = EngineConfig(GASES["LOX/RP-1 products (O/F 2.4)"], NozzleGeometry(0.06, 8.0))
     blow = EngineConfig(GASES["Nitrogen (cold gas)"], NozzleGeometry(0.008, 20), feed_mode="blowdown",
                         chamber_volume=1e-4, valve_area=3e-5, valve_close_time=5, t_end=6, ambient_pressure=0)
     for label, cfg in (("Basic lab, pump-fed LOX/RP-1", pump), ("Basic lab, N2 blowdown in vacuum", blow)):
@@ -247,8 +247,9 @@ def _run_mission(key, choices):
     if m.kind == "full":
         kw = {k: v for k, v in m.locked.items() if k not in ("propellant", "material")}
         kw.update(choices)
-        return m.evaluate(simulate_engine(FullEngineConfig(PROPELLANTS[m.locked["propellant"]],
-                                                           NozzleGeometry(0.062, 6.0), **kw)))
+        geom = NozzleGeometry(kw.pop("throat_diameter", 0.062), kw.pop("expansion_ratio", 6.0))
+        kw.setdefault("chamber_volume", 1.1 * geom.At)          # the app's default L* = 1.1 m
+        return m.evaluate(simulate_engine(FullEngineConfig(PROPELLANTS[m.locked["propellant"]], geom, **kw)))
     kw = dict(BASIC_DEFAULTS[m.locked["feed_mode"]]); kw.update(choices)
     geom = NozzleGeometry(kw.pop("throat_diameter"), kw.pop("expansion_ratio"))
     locked = {k: v for k, v in m.locked.items() if k != "gas"}
