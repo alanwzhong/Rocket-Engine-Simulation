@@ -934,48 +934,52 @@ def page_validation():
 
 def page_assumptions():
     st.header("Modeling assumptions")
-    st.markdown("""
-**Gas** — calorically perfect ideal gas. In the Full Engine Lab its γ, molar mass and flame temperature come from
-a chemical-equilibrium table versus mixture ratio (Cantera, GRI-Mech 3.0 thermo, liquid reactants, 50 bar);
+    st.markdown(r"""
+**Gas** — calorically perfect ideal gas. In the Full Engine Lab its $\gamma$, molar mass $M$, and flame temperature come from
+a chemical-equilibrium table versus mixture ratio $O/F$ (Cantera, GRI-Mech 3.0 thermo, liquid reactants, 50 bar);
 composition is frozen through the nozzle.
 
 **Combustion** — instantaneous and complete to equilibrium on injection; no kinetics, droplets or ignition delay.
-Outside the tabulated O/F range the excess propellant is treated as inert.
+Outside the tabulated $O/F$ range the excess propellant is treated as inert.
 
 **Chamber & tanks (transient control volumes)** — uniform state, negligible velocity (static = stagnation),
 kinetic/potential energy neglected. Liquid propellants are incompressible with constant properties.
 
-**Pumps (SSSF)** — incompressible, W = ṁΔp/(ρη); discharge pressure is set directly. Tank pressure 3 bar.
+**Pumps (SSSF)** — incompressible, $\dot{W} = \dot{m}\,\Delta p / (\rho \eta)$; discharge pressure is set directly. Tank pressure 3 bar.
 
-**Turbopump (SSSF)** — optional power cycle that drives the pumps. Turbine: adiabatic ideal gas,
-w = η_t c_p T_in [1 − PR^(−(γ−1)/γ)]; shaft balance η_m·W_turbine = W_pumps. *Gas generator*: extra propellant burnt fuel-rich (representative drive-gas
-properties), drawn from the tanks and dumped; sized each instant so turbine power = pump power; its exhaust thrust is
+**Turbopump (SSSF)** — optional power cycle that drives the pumps. Turbine: adiabatic ideal gas with shaft power balance:
+
+$$w_t = \eta_t\,c_p\,T_{\mathrm{in}}\left[1 - \mathrm{PR}^{-(\gamma - 1)/\gamma}\right], \qquad \eta_m\,\dot{W}_{\mathrm{turbine}} = \dot{W}_{\mathrm{pumps}}$$
+
+*Gas generator*: extra propellant burnt fuel-rich (representative drive-gas
+properties), drawn from the tanks and dumped; sized each instant so delivered turbine power equals pump power; its exhaust thrust is
 neglected. *Expander*: jacket-heated fuel (treated as ideal-gas vapour for the turbine, liquid for the line
-hydraulics) expands through a fixed pressure ratio in the fuel line. Power balance only: no shaft inertia, the pump
+hydraulics) expands through a fixed pressure ratio $\mathrm{PR}$ in the fuel line. Power balance only: no shaft inertia, the pump
 pressures stay as set and the app reports whether the turbine could sustain them.
 
-**Mixing valves & injector (SSSF)** — orifices, Δp = ṁ²/(2ρ(C_dA)²); valve opening scales the area linearly.
+**Mixing valves & injector (SSSF)** — orifices, $\Delta p = \dot{m}^2 / \left[2\rho\,(C_d A)^2\right]$; valve opening scales the area linearly.
 An optional mid-burn event closes both valves to a set fraction of their opening over one stroke time.
 
-**Cooling jacket (SSSF heat exchanger)** — 1-D radial resistances: Bartz gas-side coefficient, wall conduction,
-Dittus–Boelter coolant side with rib fin effect; Darcy friction for pressure drop; constant coolant properties,
+**Cooling jacket (SSSF heat exchanger)** — 1-D radial resistances: Bartz gas-side coefficient $h_g$, wall conduction $t/k$,
+Dittus–Boelter coolant side $h_c$ with rib fin effect; Darcy friction for pressure drop; constant coolant properties,
 no boiling. Wall is quasi-steady (thin liner responds in ~10 ms). All wall heat is charged to the chamber and
 returned by the fuel, so it cancels in the chamber energy balance. Bartz is known to over-predict throat flux.
 
-**Film cooling** — a share F of the fuel is sprayed on the wall and does not burn: the core burns at a leaner O/F
-and the film joins the chamber gas as inert vapour (this is its Isp cost). The wall sees an effective recovery
-temperature T_aw − η_f (T_aw − T_film), with η_f = 1/(1 + 0.05 (s/D_t)/F^0.8) decaying with distance s from the
-injector: a simplified correlation for trends, not design.
+**Film cooling** — a share $F$ of the fuel is sprayed on the wall and does not burn: the core burns at a leaner $O/F$
+and the film joins the chamber gas as inert vapour (this is its $I_{\mathrm{sp}}$ cost). The wall sees an effective recovery
+temperature decaying with wetted distance $s$ from the injector (a simplified correlation for trends, not design):
+
+$$T_{\mathrm{aw,eff}} = T_{\mathrm{aw}} - \eta_f\,(T_{\mathrm{aw}} - T_{\mathrm{film}}), \qquad \eta_f = \frac{1}{1 + 0.05\,(s / D_t)\,F^{-0.8}}$$
 
 **Nozzle (SSSF)** — 1-D, steady, adiabatic, isentropic except one normal shock; quasi-steady coupling to the
-chamber (nozzle residence time ≪ chamber filling time); separation flagged, not modeled. Conical divergence loss:
-momentum thrust × λ = (1 + cos α)/2 (switchable in the sidebar).
+chamber (nozzle residence time $\ll$ chamber filling time); separation flagged ($p_e < 0.4\,p_a$), not modeled. Conical divergence loss:
+momentum thrust $\times\ \lambda = (1 + \cos\alpha)/2$ (switchable in the sidebar).
 
 **Atmosphere** — U.S. Standard Atmosphere 1976 to 86 km (vacuum above). A *climb* is a prescribed linear altitude
 rise while the valves are open: a time-compressed ascent with no vehicle dynamics.
 
-**Basic Lab hot-gas presets** — flame temperature, molar mass and γ from the same Cantera equilibrium table as the
-Full Engine Lab, at a typical mixture ratio.
+**Basic Lab hot-gas presets** — flame temperature $T_{\mathrm{flame}}$, molar mass $M$, and $\gamma$ from the same Cantera equilibrium table as the
+Full Engine Lab, at a typical mixture ratio $O/F$.
 
 **No reverse flow** through valves, injector or nozzle.
 
