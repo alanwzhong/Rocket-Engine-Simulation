@@ -443,7 +443,8 @@ def simulate_engine(cfg: FullEngineConfig, n_out=400, rtol=1e-7, atol=1e-9) -> F
         short = float(np.max((Wp - delivered_power(cfg, Wt))[burn]))
         warns = [w + (f"the turbine falls up to {short/1e3:.1f} kW short of the {Wp[burn].max()/1e3:.1f} kW the pumps "
                       "need, so a real engine could not hold these pump pressures. Raise the turbine pressure "
-                      "ratio or efficiency, or pick up more heat in the jacket (longer chamber, more channels).")
+                      "ratio or efficiency, or pick up more heat in the jacket (larger L*, i.e. a longer chamber "
+                      "with more wall area).")
                  if w.startswith("Power balance does") else w for w in warns]
     if problem:
         warns.append(problem)

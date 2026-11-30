@@ -195,7 +195,8 @@ def _eval_cooling(res):
     return _finish(objs, 100 * min(1.0, REF / spec),
                    f"Reference {REF:.1f} kW/kN ÷ your pump power per unit thrust {spec:.2f} kW/kN (capped at 100)",
                    ["Thrust ≈ Cf·p_c·A_t: raise pump pressures, or enlarge the throat (which also lowers heat flux).",
-                    "Wall too hot? Narrower or more channels raise coolant velocity and h_c — at the cost of Δp ∝ v².",
+                    "Wall too hot? Narrower channels raise coolant velocity and h_c — at the cost of Δp ∝ v². "
+                    "More channels slow the coolant (more flow area) but add rib fin area: there is an optimum count.",
                     "A thinner wall conducts better. Taller channels add fin area."])
 
 

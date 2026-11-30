@@ -824,9 +824,11 @@ def _inv_tables(name, d):
         return plots.inv_cooling_figure(rows), text, {"cooling": pd.DataFrame(rows)}
     if name.startswith("3"):
         ok = [r for r in d["count"] if r["fits"] and r["Twg_max"] <= r["wall_limit"]]
-        text = ("More (narrower-pitch) channels raise coolant velocity and the coolant-side coefficient h_c, cooling "
-                "the wall, but Δp ∝ v² so pump power climbs, and past a point the channels no longer fit around the "
-                "throat. Taller channels add fin area but slow the coolant down. "
+        text = ("Channel count is a trade-off with an optimum. Fewer channels mean less total flow area, so the coolant "
+                "runs faster (higher h_c), but each channel serves a wider strip of wall and Δp ∝ v² climbs. More "
+                "channels add flow area, so the coolant actually slows down, but the closer-spaced ribs add fin area "
+                "that carries heat into the fuel; past a point the channels no longer fit around the throat. Taller "
+                "channels likewise add fin area but slow the coolant down. "
                 + (f"Channel counts that keep the wall under its limit and fit: {ok[0]['n_channels']}–{ok[-1]['n_channels']}."
                    if ok else "No channel count both fits and keeps the wall under its limit at these settings."))
         return plots.inv_channels_figure(d), text, {"channel_count": pd.DataFrame(d["count"]),
