@@ -7,9 +7,10 @@ sidebar. A turbine on the same shaft must supply that shaft power. Two classic c
   Gas generator (open cycle)
      A small extra flow of fuel + oxidizer is burnt fuel-rich in a gas generator (GG), at a
      turbine-inlet temperature low enough for uncooled blades, expanded through the turbine
-     and dumped overboard. Power balance (both pumps also pump the GG propellant):
-        mdot_gg * w_t = (mdot_f + x_f*mdot_gg) * w_pf + (mdot_ox + x_o*mdot_gg) * w_po
-     -> mdot_gg = (mdot_f*w_pf + mdot_ox*w_po) / (w_t - x_f*w_pf - x_o*w_po)
+     and dumped overboard. Shaft power balance (bearings/gears pass eta_m of the turbine power;
+     both pumps also pump the GG propellant):
+        eta_m * mdot_gg * w_t = (mdot_f + x_f*mdot_gg) * w_pf + (mdot_ox + x_o*mdot_gg) * w_po
+     -> mdot_gg = (mdot_f*w_pf + mdot_ox*w_po) / (eta_m*w_t - x_f*w_pf - x_o*w_po)
      The dumped GG flow produces (almost) no thrust, so it lowers the SYSTEM Isp:
         Isp_sys = F / ((mdot_main + mdot_gg) * g0)
 
@@ -18,7 +19,7 @@ sidebar. A turbine on the same shaft must supply that shaft power. Two classic c
      way to the injector. Turbine power is limited by how much heat the jacket picks up:
         W_t = eta_t * mdot_f * cp_v * T_jacket_out * (1 - PR^(-(g-1)/g))
      The turbine pressure ratio PR sits in the fuel line, so the fuel pump must deliver
-     PR times the injector inlet pressure. The cycle closes when W_t >= W_pump.
+     PR times the injector inlet pressure. The cycle closes when eta_m * W_t >= W_pump.
 
 Turbine specific work (SSSF, adiabatic, ideal gas, isentropic efficiency eta_t):
      w_t = eta_t * cp * T_in * (1 - PR^(-(g-1)/g))
@@ -62,6 +63,7 @@ class Turbopump:
     turbine_efficiency: float = 0.60
     pressure_ratio: float = 20.0     # turbine inlet / outlet pressure
     T_inlet: float = 900.0           # K, gas-generator turbine inlet temperature
+    mechanical_efficiency: float = 0.95   # shaft power reaching the pumps / turbine power
 
     @property
     def active(self):
@@ -101,7 +103,7 @@ def gas_generator_flow(cfg, mf, mo, p_tank):
     w_t = turbine_specific_work(d["gg_cp"], d["gg_gamma"], tp.T_inlet, tp.pressure_ratio, tp.turbine_efficiency)
     x_o = d["gg_of"] / (1.0 + d["gg_of"])
     x_f = 1.0 - x_o
-    denom = w_t - x_f * w_pf - x_o * w_po
+    denom = tp.mechanical_efficiency * w_t - x_f * w_pf - x_o * w_po
     if denom <= 0.0:
         return math.inf, math.inf
     m_gg = (mf * w_pf + mo * w_po) / denom
@@ -125,6 +127,12 @@ def turbine_power(cfg, mf_main, mf_gg, mo_gg, T_fuel_out):
         return 0.0
     return mf_main * turbine_specific_work(d["vap_cp"], d["vap_gamma"], T_fuel_out, tp.pressure_ratio,
                                            tp.turbine_efficiency)
+
+
+def delivered_power(cfg, W_turbine):
+    """Shaft power that reaches the pumps [W]: turbine power times the mechanical efficiency."""
+    tp = getattr(cfg, "turbopump", None)
+    return 0.0 if tp is None else tp.mechanical_efficiency * W_turbine
 
 
 def cycle_problem(cfg):

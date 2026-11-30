@@ -41,6 +41,10 @@ Turbopump (core/turbopump.py):
 
 Climbing burns (climb = (h_start, h_end) in m): back pressure pa(t) from the standard
 atmosphere along a prescribed linear climb (core/atmosphere.py).
+
+Mid-burn throttle (throttle_time, throttle_level): at throttle_time both mixing valves close
+from their set opening to throttle_level of it, over one valve stroke time, and stay there
+until shutdown. The chamber then empties to a new, lower operating point (a second transient).
 """
 from __future__ import annotations
 
@@ -55,7 +59,8 @@ from .combustion import Propellant
 from .nozzle import NozzleGeometry, nozzle_mass_flow, solve_nozzle
 from .flow_devices import liquid_line_flow, orifice_K, pump_power
 from .cooling import CoolingJacket, solve_jacket, jacket_K, jacket_length, chamber_length, T_FILM
-from .turbopump import (Turbopump, gas_generator_flow, turbine_power, expander_line_ratio, cycle_problem)
+from .turbopump import (Turbopump, gas_generator_flow, turbine_power, expander_line_ratio, cycle_problem,
+                        delivered_power)
 from .atmosphere import ambient_at, altitude_at, pressure as atm_pressure
 
 _trapz = getattr(np, "trapezoid", None) or np.trapz  # numpy 1.x / 2.x compatible
@@ -105,9 +110,28 @@ class FullEngineConfig:
     # optional prescribed climb (h_start, h_end) [m]; overrides ambient_pressure while it is set
     climb: tuple | None = None
 
+    # optional mid-burn throttle: valves move to throttle_level x their opening at throttle_time [s]
+    throttle_time: float | None = None
+    throttle_level: float = 1.0
+
     def __post_init__(self):
         if self.climb:
             self.ambient_pressure = atm_pressure(self.climb[0])
+        if self.throttle_time is not None:
+            self.throttle_level = float(min(max(self.throttle_level, 0.05), 1.0))
+
+    def full_stroke(self, t, s):
+        """True (elementwise) when the valves are fully stroked: at 1 before the throttle step, at the throttled
+        opening after it. Opening and closing ramps are excluded."""
+        t, s = np.asarray(t), np.asarray(s)
+        if self.throttle_time is None:
+            return s >= 1.0
+        return ((t < self.throttle_time) & (s >= 1.0)) | ((t >= self.throttle_time) & (s >= self.throttle_level - 1e-12))
+
+    @property
+    def plateau_stroke(self):
+        """Valve stroke during the (final) steady part of the burn."""
+        return self.throttle_level if self.throttle_time is not None else 1.0
 
     # --- derived ---
     @property
@@ -123,11 +147,15 @@ class FullEngineConfig:
 # Component network
 # ---------------------------------------------------------------------------
 def valve_schedule(cfg: FullEngineConfig, t):
-    """0..1 stroke of both main valves versus time (linear ramps)."""
+    """0..1 stroke of both main valves versus time (linear ramps, plus the optional throttle step)."""
     r = max(cfg.valve_ramp, 1e-6)
     up = (t - cfg.valve_open_time) / r
     down = (cfg.valve_close_time - t) / r
-    return float(min(max(min(up, down), 0.0), 1.0))
+    s = min(max(min(up, down), 0.0), 1.0)
+    if cfg.throttle_time is not None:
+        f = min(max((t - cfg.throttle_time) / r, 0.0), 1.0)
+        s *= 1.0 + (cfg.throttle_level - 1.0) * f
+    return float(s)
 
 
 def feed_flows(cfg: FullEngineConfig, p_c, stroke, m_ft=None, m_ot=None):
@@ -269,9 +297,15 @@ class FullEngineResult:
         return float(_trapz(self.thrust, self.t))
 
     def burn_mask(self):
+        """Settled part of the burn: second half of the last constant-valve segment."""
         c = self.config
-        t0 = c.valve_open_time + 0.5 * (c.valve_close_time - c.valve_open_time)
+        start = c.valve_open_time if c.throttle_time is None else c.throttle_time + c.valve_ramp
+        t0 = start + 0.5 * (c.valve_close_time - start)
         return (self.t >= t0) & (self.t <= c.valve_close_time - c.valve_ramp)
+
+    def full_burn(self):
+        """Instants with the valves fully stroked to their (possibly throttled) opening."""
+        return self.config.full_stroke(self.t, self.stroke)
 
     def steady_index(self):
         idx = np.where(self.burn_mask())[0]
@@ -285,12 +319,13 @@ class FullEngineResult:
                 "pa [bar]": c.ambient_pressure / 1e5, "O/F": self.of_in[k],
                 "p_c [bar]": self.p_c[k] / 1e5, "T_c [K]": self.T_c[k],
                 "Thrust [kN]": self.thrust[k] / 1e3, "Isp [s]": self.isp[k],
-                "Impulse [N·s]": self.total_impulse, "Propellant used [kg]": self.M_in[-1],
-                "Max wall T [K]": self.T_wg_max[self.stroke >= 1.0].max() if (self.stroke >= 1.0).any() else self.T_wg_max.max(), "Fuel at injector [K]": self.T_fuel_inj[k],
+                "Impulse [N·s]": self.total_impulse, "Propellant used [kg]": self.total_propellant(),
+                "Max wall T [K]": self.T_wg_max[self.full_burn()].max() if self.full_burn().any() else self.T_wg_max.max(), "Fuel at injector [K]": self.T_fuel_inj[k],
                 "Heat to fuel [kW]": self.Q_regen[k] / 1e3, "Pump power [kW]": self.pump_power[k] / 1e3,
                 "Film fraction [%]": 100 * c.film_fraction, "Power cycle": c.turbopump.cycle,
                 "Turbine power [kW]": self.turbine_power[k] / 1e3,
-                "Power margin [kW]": (self.turbine_power[k] - self.pump_power[k]) / 1e3 if c.turbopump.active else None,
+                "Power margin [kW]": (delivered_power(c, self.turbine_power[k]) - self.pump_power[k]) / 1e3
+                if c.turbopump.active else None,
                 "GG flow [kg/s]": self.mdot_gg[k], "System Isp [s]": self.isp_system[k]}
 
     def total_propellant(self):
@@ -310,10 +345,13 @@ def simulate_engine(cfg: FullEngineConfig, n_out=400, rtol=1e-7, atol=1e-9) -> F
     y0 = [m0 * of0 / (1 + of0), m0 / (1 + of0), m0 * gas0.cv * 300.0,
           cfg.m_fuel_tank0, cfg.m_ox_tank0, 0.0, 0.0, 0.0, 0.0, 0.0]
 
-    t_eval = output_times(cfg.t_end, n_out, [cfg.valve_open_time, cfg.valve_close_time - cfg.valve_ramp],
-                          cfg.valve_ramp + 0.06)
+    events = [cfg.valve_open_time, cfg.valve_close_time - cfg.valve_ramp]
     corners = [cfg.valve_open_time, cfg.valve_open_time + cfg.valve_ramp,
                cfg.valve_close_time - cfg.valve_ramp, cfg.valve_close_time]
+    if cfg.throttle_time is not None:
+        events.append(cfg.throttle_time)
+        corners += [cfg.throttle_time, cfg.throttle_time + cfg.valve_ramp]
+    t_eval = output_times(cfg.t_end, n_out, events, cfg.valve_ramp + 0.06)
     breaks = sorted({0.0, cfg.t_end, *[c for c in corners if 0.0 < c < cfg.t_end]})
     ts, ys, y = [], [], y0
     for a, b in zip(breaks[:-1], breaks[1:]):
@@ -371,7 +409,7 @@ def simulate_engine(cfg: FullEngineConfig, n_out=400, rtol=1e-7, atol=1e-9) -> F
         isp_sys[k] = ns.thrust / ((ns.mdot + mgg[k]) * G0) if ns.mdot + mgg[k] > 0 else 0.0
         regime.append(ns.regime); jackets.append(js); gases.append(gas)
 
-        burning = s >= 1.0 and mf + mo > 0
+        burning = bool(cfg.full_stroke(t[k], s)) and mf + mo > 0
         if burning:
             for w in ns.warnings:
                 warn(w)
@@ -390,7 +428,7 @@ def simulate_engine(cfg: FullEngineConfig, n_out=400, rtol=1e-7, atol=1e-9) -> F
             if cfg.turbopump.cycle == "gas_generator" and not math.isfinite(gf_true):
                 warn("Gas generator cannot close the power balance: each kg of turbine gas yields less work than "
                      "it costs to pump. Raise the turbine pressure ratio or inlet temperature.")
-            elif cfg.turbopump.cycle == "expander" and problem is None and Wt[k] < Wp[k]:
+            elif cfg.turbopump.cycle == "expander" and problem is None and delivered_power(cfg, Wt[k]) < Wp[k]:
                 warn("Power balance does not close: ")
         if m_ft[k] < 0.005 * cfg.m_fuel_tank0 and s > 0:
             warn("Fuel tank ran dry before shutdown.")
@@ -400,9 +438,9 @@ def simulate_engine(cfg: FullEngineConfig, n_out=400, rtol=1e-7, atol=1e-9) -> F
                   f"{cfg.jacket.T_wall_limit:.0f} K limit of {cfg.jacket.material}."
                   + ("" if cfg.cooling == "regen" else " There is no cooling jacket."))
              if w.startswith("Wall over") else w for w in warns]
-    burn = stroke >= 1.0
+    burn = cfg.full_stroke(t, stroke)
     if burn.any() and cfg.turbopump.cycle == "expander":
-        short = float(np.max((Wp - Wt)[burn]))
+        short = float(np.max((Wp - delivered_power(cfg, Wt))[burn]))
         warns = [w + (f"the turbine falls up to {short/1e3:.1f} kW short of the {Wp[burn].max()/1e3:.1f} kW the pumps "
                       "need, so a real engine could not hold these pump pressures. Raise the turbine pressure "
                       "ratio or efficiency, or pick up more heat in the jacket (longer chamber, more channels).")
@@ -421,9 +459,9 @@ def simulate_engine(cfg: FullEngineConfig, n_out=400, rtol=1e-7, atol=1e-9) -> F
 # ---------------------------------------------------------------------------
 # Steady operating point (no ODE) -- used for validation, sweeps and missions
 # ---------------------------------------------------------------------------
-def steady_operating_point(cfg: FullEngineConfig, pa: float | None = None):
+def steady_operating_point(cfg: FullEngineConfig, pa: float | None = None, stroke: float = 1.0):
     """
-    Solves  mdot_f(p_c) + mdot_ox(p_c) = mdot_nozzle(p_c)   for p_c (valves fully stroked).
+    Solves  mdot_f(p_c) + mdot_ox(p_c) = mdot_nozzle(p_c)   for p_c (valves held at `stroke`).
     `pa` overrides the back pressure (default: the configured / launch ambient pressure).
     Returns dict with p_c, O/F, flows, T_c, nozzle and jacket solutions; None if the engine cannot run.
     """
@@ -431,7 +469,7 @@ def steady_operating_point(cfg: FullEngineConfig, pa: float | None = None):
     pa = cfg.ambient_pressure if pa is None else pa
 
     def state(p):
-        mf, mo = feed_flows(cfg, p, 1.0)
+        mf, mo = feed_flows(cfg, p, stroke)
         H, of = inflow_state(cfg, mf, mo)
         ofc = prop.clip(of)
         gas = prop.products(ofc)

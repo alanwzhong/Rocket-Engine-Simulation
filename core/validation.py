@@ -126,7 +126,7 @@ def engine_checks(res):
         rel = abs(q_cool - js.Q_total) / max(abs(js.Q_total), 1.0)
         out.append({"check": "Jacket: wall heat = fuel enthalpy rise", "rel_error": rel, "passed": rel < 1e-6})
 
-    ss = steady_operating_point(cfg, pa=res.pa[k])
+    ss = steady_operating_point(cfg, pa=res.pa[k], stroke=res.stroke[k])
     tanks_ok = res.m_ft[k] > 0.02 * cfg.m_fuel_tank0 and res.m_ot[k] > 0.02 * cfg.m_ox_tank0
     settled = res.burn_mask().sum() > 3 and abs(res.p_c[k] - res.p_c[k - 2]) < 1e-3 * res.p_c[k]
     if not (tanks_ok and settled):
@@ -146,3 +146,81 @@ def engine_checks(res):
     out.append(nozzle_energy_check(res.p_c[k], res.T_c[k], res.pa[k], res.gases[k], cfg.nozzle))
     out.append(nozzle_mass_check(res.p_c[k], res.T_c[k], res.pa[k], res.gases[k], cfg.nozzle))
     return out
+
+
+# ==========================================================================
+# Reference benchmarks (independent of any run): textbook tables, NASA CEA, standard atmosphere
+# ==========================================================================
+def _bench(quantity, model, reference, source, tol):
+    rel = abs(model - reference) / abs(reference)
+    return {"Quantity": quantity, "Model": model, "Reference": reference, "Relative error": rel,
+            "Tolerance": tol, "Pass": rel <= tol, "Source": source}
+
+
+def gas_dynamics_benchmarks():
+    """Isentropic, normal-shock and nozzle-regime values for gamma = 1.4 vs. published tables."""
+    from .nozzle import area_ratio, mach_from_area_ratio, shock_M2, shock_p2_p1, critical_back_pressure_ratios
+    src = "γ = 1.4 compressible-flow tables (e.g. Anderson, Modern Compressible Flow, App. A/B)"
+    r1, r2, r3, *_ = critical_back_pressure_ratios(2.0, 1.4)
+    return [
+        _bench("A/A* at M = 2.0", area_ratio(2.0, 1.4), 1.6875, src, 1e-3),
+        _bench("Supersonic M at A/A* = 2.0", mach_from_area_ratio(2.0, 1.4, True), 2.197, src, 1e-3),
+        _bench("Subsonic M at A/A* = 2.0", mach_from_area_ratio(2.0, 1.4, False), 0.306, src, 2e-3),
+        _bench("Normal shock M2 for M1 = 2.0", shock_M2(2.0, 1.4), 0.5774, src, 1e-3),
+        _bench("Normal shock p2/p1 for M1 = 2.0", shock_p2_p1(2.0, 1.4), 4.500, src, 1e-3),
+        _bench("1st critical pb/p0 (choking), ε = 2", r1, 0.937, src, 3e-3),
+        _bench("2nd critical pb/p0 (shock at exit), ε = 2", r2, 0.513, src, 4e-3),
+        _bench("3rd critical pb/p0 (design), ε = 2", r3, 0.0939, src, 1e-2),
+    ]
+
+
+def combustion_benchmarks():
+    """Equilibrium-table flame temperature and c* vs. NASA CEA reference points (50 bar, liquid reactants)."""
+    from .combustion import PROPELLANTS
+    src = "NASA CEA (Gordon & McBride), shifting equilibrium, chamber"
+    H2, RP1 = PROPELLANTS["LOX / Hydrogen"], PROPELLANTS["LOX / RP-1 (kerosene)"]
+    return [
+        _bench("LOX/LH2 flame temperature, O/F 6 [K]", H2.flame_temperature(6.0), 3450.0, src, 0.03),
+        _bench("LOX/RP-1 flame temperature, O/F 2.4 [K]", RP1.flame_temperature(2.4), 3570.0, src, 0.03),
+        _bench("LOX/LH2 c*, O/F 6 [m/s]", H2.c_star(6.0), 2330.0, src, 0.05),
+    ]
+
+
+def atmosphere_benchmarks():
+    from .atmosphere import pressure
+    src = "U.S. Standard Atmosphere 1976 (NOAA/NASA/USAF)"
+    return [_bench(f"Pressure at {h/1000:g} km [Pa]", pressure(h), p, src, 1e-3)
+            for h, p in [(5000, 54019.9), (11000, 22632.1), (20000, 5474.89), (32000, 868.02), (47000, 110.91)]]
+
+
+def engine_solver_sensitivity(cfg):
+    """Full engine: total impulse and steady p_c with loose vs tight tolerances, and coarse vs fine output grid."""
+    from .engine import simulate_engine
+    loose = simulate_engine(cfg, rtol=1e-5, atol=1e-7)
+    tight = simulate_engine(cfg, rtol=1e-9, atol=1e-11)
+    coarse = simulate_engine(cfg, n_out=150)
+    fine = simulate_engine(cfg, n_out=800)
+    rows = []
+    for name, a, b in [("Total impulse, rtol 1e-5 vs 1e-9", loose.total_impulse, tight.total_impulse),
+                       ("Steady p_c, rtol 1e-5 vs 1e-9", loose.p_c[loose.steady_index()], tight.p_c[tight.steady_index()]),
+                       ("Steady p_c, 150 vs 800 output points", coarse.p_c[coarse.steady_index()],
+                        fine.p_c[fine.steady_index()]),
+                       ("Propellant used, rtol 1e-5 vs 1e-9", loose.total_propellant(), tight.total_propellant())]:
+        rel = abs(a - b) / max(abs(b), 1e-12)
+        rows.append({"Check": name, "Loose / coarse": a, "Tight / fine": b, "Relative difference": rel,
+                     "Pass": rel < 1e-3})
+    return rows
+
+
+def basic_solver_sensitivity(cfg):
+    """Basic Lab: same idea, as a table row list."""
+    a = simulate(cfg, rtol=1e-5, atol=1e-7)
+    b = simulate(cfg, rtol=1e-10, atol=1e-12)
+    rows = []
+    for name, x, y in [("Total impulse, rtol 1e-5 vs 1e-10", a.total_impulse, b.total_impulse),
+                       ("Peak p_c, rtol 1e-5 vs 1e-10", a.p_c.max(), b.p_c.max()),
+                       ("Propellant used, rtol 1e-5 vs 1e-10", a.M_out[-1], b.M_out[-1])]:
+        rel = abs(x - y) / max(abs(y), 1e-12)
+        rows.append({"Check": name, "Loose / coarse": x, "Tight / fine": y, "Relative difference": rel,
+                     "Pass": rel < 1e-3})
+    return rows

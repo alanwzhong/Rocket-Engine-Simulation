@@ -50,6 +50,13 @@ Works on Python 3.9 and newer. GitHub Actions runs the tests on Python 3.9 and 3
 * **Mission Mode:** pick a mission, set the unlocked sidebar sliders, press *Attempt mission*. A table shows each
   objective with the requirement, what your engine did, and ✅/❌. The score counts only when every objective is met;
   your best score per mission is kept for the session.
+* **Investigations Lab:** the five report investigations (mixture ratio, regenerative cooling vs bare wall,
+  channel count/height, expansion ratio vs altitude, L* vs start-up time), each with plots, a written
+  interpretation, and CSV/JSON downloads. Same numbers as `tools/run_investigations.py`.
+* **Validation & Benchmarks:** textbook γ = 1.4 gas-dynamics tables, NASA CEA points and the 1976 standard
+  atmosphere with relative errors; a conservation suite over 15 engines; a live solver-tolerance study.
+* **Mid-burn valve event:** in the Full Engine sidebar, throttle both mixing valves part-way through the burn and
+  watch the chamber go through a second transient to a new operating point.
 * **Sweep Mode:** vary one Full Engine input (mixing valves, pump pressures, expansion ratio, throat, nozzle angle,
   L*, cooling channels, wall thickness, film fraction, altitude, turbine pressure ratio) and plot how Isp, thrust,
   wall temperature, pump power and more respond. Tick *transient* to add start-up rise time and total impulse.
@@ -58,7 +65,8 @@ Works on Python 3.9 and newer. GitHub Actions runs the tests on Python 3.9 and 3
 * **Climb:** pick *Climb during the burn* under *Ambient* to fly from one altitude to another. One run then shows the
   nozzle going from over-expanded through ideally expanded to under-expanded.
 * **Data export:** every run has *Download this run's data (CSV)* at the bottom (full time history plus summary).
-  Sweep and Comparison tables download as CSV too.
+  Sweep and Comparison tables download as CSV too. In Mission Mode, *Save for comparison* stores each attempt so
+  a failing and a passing attempt can be compared side by side.
 * Simulations are cached, so going back to settings you already ran is instant.
 
 ## Layout (thermo model kept separate from the UI)
@@ -75,9 +83,10 @@ core/                 THE ENGINE: no Streamlit imports in here
   transient.py          basic lab: chamber + gas tank ODEs
   engine.py             full engine: feed network + chamber ODEs + steady operating point
   numerics.py           robust stiff-ODE integration (BDF / Radau / LSODA ladder)
-  validation.py         mass/energy balances, analytical comparisons, solver-tolerance study
+  validation.py         mass/energy balances, analytical comparisons, reference benchmarks, solver-tolerance studies
   performance.py        run-level metrics for Comparison Mode: jet kinetic energy, conversion efficiency, pump work
   sweep.py              one-parameter sweeps of the steady operating point (optionally with transients)
+  investigations.py     the five report investigations (shared by the app, the tool and the tests)
   export.py             run histories / summaries as tables and CSV
 game/
   missions.py           six missions: objective checklist (required vs achieved), engineering-based score, tips,
@@ -86,7 +95,8 @@ viz/
   scene3d.py            3-D animated cutaway engine (Mach, wall temperature, coolant temperature, plume, tank levels)
   plots.py              time histories, wall/jacket profiles, O/F map, energy bars, comparisons, climb, power, sweeps
   diagram.py            block schematic (transient CVs dashed, SSSF devices solid)
-app.py                THE LAB: menu, Basic Lab, Full Engine Lab, Missions, Sweeps, Comparison, Assumptions
+app.py                THE LAB: menu, Basic Lab, Full Engine Lab, Missions, Sweeps, Investigations, Comparison,
+                      Validation & Benchmarks, Assumptions
 tools/                combustion-table generator (needs `pip install cantera`) and report-data script
                       (`python tools/run_investigations.py results.json`); neither is needed to run the app
 tests/                pytest checks against textbook tables, CEA reference points and conservation laws,
@@ -101,7 +111,7 @@ Feed lines: Δp = K·ṁ²/(2ρ), K = Σ 1/(C_dA)² (+ jacket friction)
 Choked nozzle: ṁ = p0·At/c*,  Thrust: F = λ·ṁ·Ve + (pe − pa)·Ae,  λ = (1 + cos α)/2,  Isp = F/(ṁ g0)
 Jacket: q″ = (T_aw − T_cool)/(1/h_g + t/k + 1/h_c),  ṁ_f·c_p·dT_cool = q″·dA
 Film cooling: T_aw,eff = T_aw − η_f·(T_aw − T_film),  η_f = 1/(1 + 0.05·(s/D_t)/F^0.8)
-Turbine: Ẇ_t = η_t·ṁ_t·c_p·T_in·[1 − PR^(−(γ−1)/γ)];  gas generator sized so Ẇ_t = Ẇ_pumps;  Isp_sys = F/((ṁ + ṁ_gg) g0)
+Turbine: Ẇ_t = η_t·ṁ_t·c_p·T_in·[1 − PR^(−(γ−1)/γ)];  gas generator sized so η_m·Ẇ_t = Ẇ_pumps;  Isp_sys = F/((ṁ + ṁ_gg) g0)
 Atmosphere: p(h) layer by layer, p = p_b·[1 + a(h − h_b)/T_b]^(−g0/(R·a))  (isothermal layers: exponential)
 
 Regenerative cooling energy bookkeeping: the heat the wall removes from the gas is carried back into the chamber
@@ -114,7 +124,10 @@ by the fuel, so it cancels in the chamber energy balance. Cooling costs pressure
 * Tanks + chamber + exhaust (+ gas generator) mass conservation; chamber energy balance
 * Standard-atmosphere pressures and temperatures vs. the 1976 tables
 * Divergence loss changes only the momentum thrust (λ = 0.983 at 15°); mass flow and exit state unchanged
-* Gas generator: turbine power = pump power at every instant; expander: no jacket heat, no turbine power
+* Gas generator: η_m × turbine power = pump power at every instant; expander: no jacket heat, no turbine power
+* Full Engine first law over the whole run: ΔU = ΣH_in − ΣH_out to ~1e-15
+* Mid-burn throttle: the chamber settles to the algebraic steady point at the new valve opening
+* Solver sensitivity: impulse, p_c and propellant used change < 0.1% between rtol 1e-5 and 1e-9
 * Film cooling lowers the wall temperature monotonically and costs Isp
 * Climbing burn passes through over-, ideally and under-expanded flow with mass and energy still conserved
 * Jacket: wall heat = fuel enthalpy rise

@@ -218,10 +218,10 @@ def solve_jacket(geom: NozzleGeometry, chamber_len: float, jacket: CoolingJacket
             * (p0 / c_star) ** 0.8 * (Dt / Rc) ** 0.1
         area_term = ((Dt / 2) / r) ** 1.8                               # (At/A)^0.9
 
-        if cooled and mdot_cool <= 1e-9:
-            pass    # valves shut: residual-gas heat soak-back into the wall is not modeled
-        elif not cooled:
-            # no heat sink: wall reaches the recovery temperature
+        if not cooled or mdot_cool <= 1e-9:
+            # no heat sink (no jacket, or propellant flowing with no fuel in the channels, e.g. an
+            # oxidizer-only flow): the wall reaches the recovery temperature. With the valves shut
+            # `flowing` is False and this block is skipped (soak-back is not modeled).
             sig = 1.0 / ((0.5 * fac + 0.5) ** 0.68 * fac ** 0.12)
             h_g = bartz0 * area_term * sig
             T_aw = T_aw - eta_f * np.maximum(T_aw - T_FILM, 0.0)
@@ -248,10 +248,16 @@ def solve_jacket(geom: NozzleGeometry, chamber_len: float, jacket: CoolingJacket
                 h_g[i], q[i], T_wg[i] = hg, qi, Twg
                 T_wc[i] = Twg - qi * R_wall
                 T_cool[i] = Tc
-                Tc += qi * dA[i] / mcp
+                # Exact solution across the slice for a constant T_aw and overall conductance U:
+                #   mcp dT/dA = U (T_aw - T)  ->  T_next = T_aw - (T_aw - T) exp(-U dA / mcp)
+                # Bounded between T and T_aw for any coolant flow (an explicit Euler step overshoots
+                # and oscillates when U dA / mcp > 1, i.e. at very low coolant flow).
+                U = 1.0 / (1.0 / hg + R_wall + 1.0 / h_c_eff[i])
+                Tc = T_aw[i] - (T_aw[i] - Tc) * math.exp(-U * dA[i] / mcp)
             T_out = Tc
+            Q_total = mcp * (T_out - coolant.T_tank)      # heat absorbed = fuel enthalpy rise, exactly
             return JacketSolution(x, r, M, T_aw, h_g, q, T_wg, T_wc, T_cool, h_c,
-                                  float(np.sum(q * dA)), float(T_out), float(dp), v, Re)
+                                  float(Q_total), float(T_out), float(dp), v, Re)
 
     return JacketSolution(x, r, M, T_aw, h_g, q, T_wg, T_wc, T_cool, h_c, 0.0,
                           coolant.T_tank, float(dp), v, Re)

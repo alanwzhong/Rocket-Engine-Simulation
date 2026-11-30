@@ -268,3 +268,117 @@ def sweep_figure(rows, param, metrics, limits=None):
     fig.update_xaxes(title_text=param, row=nrows)
     fig.update_layout(height=max(300, 260 * nrows), margin=dict(l=40, r=20, t=40, b=50))
     return fig
+
+
+# ==========================================================================
+# Investigations Lab (data from core/investigations.py)
+# ==========================================================================
+def _sub(rows, cols, titles, **kw):
+    return make_subplots(rows=rows, cols=cols, subplot_titles=titles, **kw)
+
+
+def inv_mixture_figure(d):
+    fig = _sub(1, 2, ("Isp and flame temperature vs O/F (fixed p_c)", "LOX mixing-valve sweep (whole engine)"),
+               specs=[[{"secondary_y": True}, {"secondary_y": True}]], horizontal_spacing=0.12)
+    m = d["map"]
+    fig.add_trace(go.Scatter(x=[r["of"] for r in m], y=[r["isp"] for r in m], name="Isp [s]",
+                             line=dict(color=COLORS[0])), 1, 1)
+    fig.add_trace(go.Scatter(x=[r["of"] for r in m], y=[r["T_flame"] for r in m], name="Flame T [K]",
+                             line=dict(color=COLORS[1], dash="dot")), 1, 1, secondary_y=True)
+    fig.add_vline(x=d["best_isp_of"], line=dict(color=COLORS[0], dash="dash"), row=1, col=1,
+                  annotation_text="best Isp", annotation_font_size=10)
+    fig.add_vline(x=d["peak_T_of"], line=dict(color=COLORS[1], dash="dash"), row=1, col=1,
+                  annotation_text="peak T", annotation_font_size=10, annotation_position="bottom right")
+    v = d["valve_sweep"]
+    fig.add_trace(go.Scatter(x=[r["ox_valve_pct"] for r in v], y=[r["isp"] for r in v], name="Isp [s] (valve sweep)",
+                             mode="lines+markers", line=dict(color=COLORS[0])), 1, 2)
+    fig.add_trace(go.Scatter(x=[r["ox_valve_pct"] for r in v], y=[r["Twg_max"] for r in v], name="Hottest wall [K]",
+                             mode="lines+markers", line=dict(color="#8e44ad")), 1, 2, secondary_y=True)
+    fig.update_xaxes(title_text="O/F", row=1, col=1)
+    fig.update_xaxes(title_text="LOX valve opening [%]", row=1, col=2)
+    fig.update_layout(height=380, margin=dict(l=40, r=20, t=40, b=40), legend=dict(orientation="h", y=-0.2))
+    return fig
+
+
+def inv_cooling_figure(rows):
+    props = list(dict.fromkeys(r["propellant"] for r in rows))
+    fig = _sub(1, 2, ("Hottest gas-side wall temperature [K]", "Fuel temperature at injector [K]"))
+    for cool, col in (("regen", COLORS[2]), ("none", COLORS[1])):
+        rr = {r["propellant"]: r for r in rows if r["cooling"] == cool}
+        name = "regenerative jacket" if cool == "regen" else "bare wall"
+        fig.add_trace(go.Bar(x=props, y=[rr[p]["Twg_max"] for p in props], name=name, marker_color=col), 1, 1)
+        fig.add_trace(go.Bar(x=props, y=[rr[p]["T_fuel_out"] for p in props], name=name, marker_color=col,
+                             showlegend=False), 1, 2)
+    fig.add_hline(y=rows[0]["wall_limit"], line=dict(color="#8e44ad", dash="dash"), row=1, col=1,
+                  annotation_text="copper limit", annotation_font_size=10)
+    fig.update_layout(barmode="group", height=360, margin=dict(l=40, r=20, t=40, b=40),
+                      legend=dict(orientation="h", y=-0.2))
+    return fig
+
+
+def inv_channels_figure(d):
+    fig = _sub(2, 3, ("Hottest wall [K] vs channel count", "Jacket Δp [bar]", "Pump power [kW]",
+                      "Hottest wall [K] vs channel height", "Jacket Δp [bar]", "Pump power [kW]"),
+               vertical_spacing=0.18, horizontal_spacing=0.08)
+    for row, rows, key, lab in ((1, d["count"], "n_channels", "Number of channels"),
+                                (2, d["height"], "h_mm", "Channel height [mm]")):
+        x = [r[key] for r in rows]
+        for col, (k, c) in enumerate((("Twg_max", "#8e44ad"), ("dp_jacket_bar", COLORS[0]), ("pump_kW", "#17a398")), 1):
+            fig.add_trace(go.Scatter(x=x, y=[r[k] for r in rows], mode="lines+markers", line=dict(color=c),
+                                     showlegend=False), row, col)
+            fig.update_xaxes(title_text=lab, row=row, col=col)
+        fig.add_hline(y=rows[0]["wall_limit"], line=dict(color="#8e44ad", dash="dash"), row=row, col=1)
+    fits = [r["n_channels"] for r in d["count"] if not r["fits"]]
+    if fits:
+        fig.add_vrect(x0=min(fits) - 2.5, x1=max(fits) + 2.5, fillcolor="#e4572e", opacity=0.08, line_width=0,
+                      row=1, col=1, annotation_text="don't fit", annotation_font_size=10)
+    fig.update_layout(height=560, margin=dict(l=40, r=20, t=40, b=40))
+    return fig
+
+
+def inv_expansion_figure(d):
+    fig = _sub(1, 2, ("Isp [s] vs expansion ratio", "Thrust [kN] vs expansion ratio"), horizontal_spacing=0.1)
+    alts = list(dict.fromkeys(r["alt"] for r in d["rows"]))
+    for i, a in enumerate(alts):
+        rr = [r for r in d["rows"] if r["alt"] == a]
+        c = COLORS[i % len(COLORS)]
+        fig.add_trace(go.Scatter(x=[r["eps"] for r in rr], y=[r["isp"] for r in rr], name=a, mode="lines+markers",
+                                 line=dict(color=c), marker=dict(symbol=["x" if r["separation_risk"] else "circle"
+                                                                         for r in rr], size=7)), 1, 1)
+        fig.add_trace(go.Scatter(x=[r["eps"] for r in rr], y=[r["thrust_kN"] for r in rr], name=a, showlegend=False,
+                                 mode="lines", line=dict(color=c)), 1, 2)
+    fig.update_xaxes(type="log", title_text="Ae/At")
+    fig.update_layout(height=380, margin=dict(l=40, r=20, t=40, b=40), legend=dict(orientation="h", y=-0.2))
+    return fig
+
+
+def inv_lstar_figure(rows):
+    fig = go.Figure()
+    x = [r["L_star"] for r in rows]
+    fig.add_trace(go.Scatter(x=x, y=[r["t90_ms"] for r in rows], name="simulated rise time to 90% p_c",
+                             mode="lines+markers", line=dict(color=COLORS[0])))
+    fig.add_trace(go.Scatter(x=x, y=[r["t90_theory_ms"] for r in rows], name="first-order theory τ·ln(...)",
+                             line=dict(color="#444", dash="dash")))
+    fig.add_trace(go.Scatter(x=x, y=[r["tau_ms"] for r in rows], name="filling time constant τ = L*·c*/(R·T0)",
+                             line=dict(color=COLORS[1], dash="dot")))
+    fig.update_layout(height=360, margin=dict(l=40, r=20, t=30, b=40), xaxis_title="L* [m]",
+                      yaxis_title="time [ms]", legend=dict(orientation="h", y=-0.2))
+    return fig
+
+
+def engine_energy_bars(eb):
+    """Full Engine energy over the whole run, in MJ."""
+    keys = ["Enthalpy into chamber", "Enthalpy into nozzle", "Jet kinetic energy (work output)",
+            "Leaves as hot exhaust", "Heat recycled wall → fuel", "Pump work"]
+    names = ["Enthalpy into chamber (incl. jacket heat)", "Enthalpy into nozzle", "→ jet kinetic energy (work output)",
+             "→ leaves as hot exhaust", "Heat recycled wall → fuel", "Pump work"]
+    colors = ["#555", "#888", COLORS[0], COLORS[1], "#8e44ad", "#17a398"]
+    if "Turbine work" in eb:
+        keys.append("Turbine work"); names.append("Turbine work"); colors.append(COLORS[3])
+    vals = [eb[k] for k in keys]
+    fig = go.Figure(go.Bar(x=vals, y=names, orientation="h", marker_color=colors,
+                           text=[f"{v:.3g} MJ" for v in vals], textposition="auto"))
+    fig.update_layout(height=320, margin=dict(l=10, r=20, t=10, b=30),
+                      xaxis_title="Energy over the run [MJ] (log scale: pump work is tiny next to the gas enthalpy)",
+                      xaxis_type="log", yaxis=dict(autorange="reversed"))
+    return fig

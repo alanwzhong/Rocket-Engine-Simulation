@@ -70,11 +70,14 @@ def steady_prediction(res):
     at = f" at {pa/1e5:.3f} bar back pressure" if getattr(c, "climb", None) else ""
     if getattr(res, "kind", "") == "full":
         from .engine import steady_operating_point
-        op = steady_operating_point(c, pa=pa)
+        op = steady_operating_point(c, pa=pa, stroke=float(res.stroke[end_of_burn_index(res)]))
         if op is None:
             return None
         return {"p_c": op["p_c"], "T_c": op["T_c"], "thrust": op["nozzle"].thrust, "isp": op["nozzle"].isp,
-                "mdot": op["mdot_f"] + op["mdot_ox"], "note": "algebraic flow balance (valves fully open)" + at}
+                "mdot": op["mdot_f"] + op["mdot_ox"],
+                "note": "algebraic flow balance (valves " + ("fully open" if c.throttle_time is None else
+                                                             f"at {100*c.throttle_level:.0f}% after the throttle step")
+                        + ")" + at}
     if c.feed_mode != "pump":
         return None
     from .transient import steady_chamber_pressure
@@ -181,3 +184,28 @@ def comparison_metrics(res) -> dict:
             row["Tank volume [L]"] = c.tank_volume * 1000
         row["Heat lost through wall [kJ]"] = max(-float(res.Q[-1]), 0.0) / 1e3
     return row
+
+
+def engine_energy_balance(res) -> dict:
+    """
+    Full Engine first law over the whole run, all in MJ.
+      Chamber (transient CV):  ΔU_c = ∫H_in dt − ∫H_out dt
+        H_in already contains the regenerative heat returned by the fuel, which equals the heat the wall
+        took from the gas, so the jacket cancels out of the chamber balance.
+      Nozzle (SSSF, adiabatic): ∫H_out dt = jet kinetic energy + enthalpy left in the exhaust
+      Shaft: pump work (and the turbine work that supplies it when a power cycle is selected)
+    """
+    E_in, E_out = float(res.E_in[-1]), float(res.E_out[-1])
+    dU = float(res.U[-1] - res.U[0])
+    E_jet = float(_trapz(jet_power(res), res.t))
+    residual = dU - (E_in - E_out)
+    c = res.config
+    out = {"Enthalpy into chamber": E_in / 1e6, "Enthalpy into nozzle": E_out / 1e6,
+           "Change in chamber energy ΔU": dU / 1e6,
+           "Jet kinetic energy (work output)": E_jet / 1e6, "Leaves as hot exhaust": (E_out - E_jet) / 1e6,
+           "Heat recycled wall → fuel": float(_trapz(res.Q_regen, res.t)) / 1e6,
+           "Pump work": float(_trapz(res.pump_power, res.t)) / 1e6,
+           "residual": residual / 1e6, "relative residual": abs(residual) / max(E_in, 1e-12)}
+    if c.turbopump.active:
+        out["Turbine work"] = float(_trapz(res.turbine_power, res.t)) / 1e6
+    return out

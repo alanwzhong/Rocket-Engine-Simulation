@@ -97,7 +97,7 @@ def _eval_booster(res):
                   res.regime[k].startswith(RUNNING_FULL)),
         _ge("No flow separation (pe / pa)", res.pe[k] / pa, 0.40, "", "{:.2f}"),
     ]
-    eta = isp / isp_id
+    eta = isp / isp_id if isp_id > 0 else 0.0          # no flow -> no Isp (objectives fail anyway)
     return _finish(objs, 100 * eta, f"Isp {isp:.1f} s ÷ ideally-expanded Isp {isp_id:.1f} s = {100*eta:.1f}%",
                    ["Thrust ≈ Cf·p0·At, and p0 ∝ ṁ·√T0 / At: more mass flow raises chamber pressure and thrust.",
                     "If pe/pa is too low the nozzle is over-expanded: reduce the expansion ratio."])
@@ -149,7 +149,7 @@ def _full_limits(res):
     """Hardware-limit objectives shared by the full-engine missions."""
     c = res.config
     k = res.steady_index()
-    burn = res.stroke >= 1.0
+    burn = res.full_burn()
     twg = float(res.T_wg_max[burn].max()) if burn.any() else float("inf")
     dp_frac = min(res.dp_inj_fuel[k], res.dp_inj_ox[k]) / max(res.p_c[k], 1.0)
     objs = [
@@ -173,7 +173,7 @@ def _eval_mixture(res):
             for o in ofs]
     best, of_best = max(isps), float(ofs[int(np.argmax(isps))])
     isp, F = float(res.isp[k]), float(res.thrust[k])
-    eta = isp / best
+    eta = isp / best if best > 0 else 0.0
     objs = [_ge("Isp ÷ best possible Isp", 100 * eta, 98.5, "%"), _ge("Thrust", F / 1e3, 15.0, "kN")] + _full_limits(res)
     rich = "too fuel-rich (O/F too low)" if res.of_in[k] < of_best else "too oxidizer-rich (O/F too high)"
     return _finish(objs, 100 * eta,
@@ -187,6 +187,7 @@ def _eval_cooling(res):
     k = res.steady_index()
     F = float(res.thrust[k])
     spec = res.pump_power[k] / 1e3 / max(F / 1e3, 1e-9)       # kW of pump power per kN of thrust
+    spec = max(spec, 1e-12)                                    # zero flow: zero pump power, score irrelevant
     REF = 5.0
     objs = [_ge("Thrust", F / 1e3, 25.0, "kN"),
             Objective("Regenerative cooling in use", "jacket on", res.config.cooling, res.config.cooling == "regen")]
@@ -203,7 +204,7 @@ CLIMB_ISP = 304.0
 
 def _eval_climb(res):
     c = res.config
-    burn = np.where(res.stroke >= 1.0)[0]
+    burn = np.where(res.full_burn())[0]
     if burn.size == 0:
         burn = np.array([res.steady_index()])
     used = res.total_propellant()

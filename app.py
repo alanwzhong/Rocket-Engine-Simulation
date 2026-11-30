@@ -6,6 +6,8 @@ UI layer only. All thermodynamics lives in core/; missions in game/; drawings in
 """
 from __future__ import annotations
 
+import json
+
 import numpy as np
 import pandas as pd
 import streamlit as st
@@ -18,7 +20,8 @@ from core.cooling import CoolingJacket, WALL_MATERIALS
 from core.engine import FullEngineConfig, simulate_engine, steady_operating_point
 from core.turbopump import Turbopump, CYCLES, DRIVE_GASES
 from core.atmosphere import pressure as atm_pressure
-from core import validation, performance, export, sweep
+from core import validation, performance, export, sweep, investigations
+from core.turbopump import delivered_power
 from game.missions import MISSIONS
 from viz import plots, diagram, scene3d
 
@@ -56,6 +59,48 @@ def run_full(cfg: FullEngineConfig):
 @st.cache_data(max_entries=16, show_spinner=False)
 def run_sweep_cached(cfg: FullEngineConfig, param: str, values: tuple, transient: bool):
     return sweep.run_sweep(cfg, param, values, transient)
+
+
+@st.cache_data(show_spinner=False)
+def run_investigation(name: str):
+    return investigations.INVESTIGATIONS[name]()
+
+
+@st.cache_data(max_entries=8, show_spinner=False)
+def run_solver_study(kind: str, cfg):
+    return validation.engine_solver_sensitivity(cfg) if kind == "full" else validation.basic_solver_sensitivity(cfg)
+
+
+@st.cache_data(show_spinner=False)
+def run_conservation_suite():
+    """Every validation check on a spread of operating points (each propellant, cooling, cycle, climb, throttle)."""
+    from core.investigations import base_cfg
+    cases = [(f"{name}, {cool}", base_cfg(propellant=prop, cooling=cool))
+             for name, prop in PROPELLANTS.items() for cool in ("regen", "none")]
+    cases += [("LOX/CH4, gas-generator cycle", base_cfg(turbopump=Turbopump("gas_generator"))),
+              ("LOX/CH4, expander cycle", base_cfg(turbopump=Turbopump("expander", pressure_ratio=1.4))),
+              ("LOX/CH4, 10% film cooling", base_cfg(film_fraction=0.10)),
+              ("LOX/CH4, climb 0 → 25 km", base_cfg(climb=(0.0, 25000.0))),
+              ("LOX/CH4, throttle to 60% mid-burn", base_cfg(throttle_time=1.0, throttle_level=0.6))]
+    rows = []
+    for label, cfg in cases:
+        for c in validation.engine_checks(simulate_engine(cfg)):
+            rows.append({"Case": "Full · " + label, "Check": c["check"], "Relative error": float(c["rel_error"]),
+                         "Pass": bool(c["passed"])})
+    basics = [("Basic · pump-fed LOX/RP-1, sea level", EngineConfig(GASES[RP1_PRODUCTS], NozzleGeometry(0.06, 8.0))),
+              ("Basic · pump-fed, 500 W/K wall loss", EngineConfig(GASES[RP1_PRODUCTS], NozzleGeometry(0.06, 8.0),
+                                                                  hA_wall=500.0)),
+              ("Basic · N2 blowdown in vacuum", EngineConfig(GASES["Nitrogen (cold gas)"], NozzleGeometry(0.008, 20),
+                                                              feed_mode="blowdown", chamber_volume=1e-4,
+                                                              valve_area=3e-5, valve_close_time=5, t_end=6,
+                                                              ambient_pressure=0)),
+              ("Basic · climb 0 → 30 km", EngineConfig(GASES[RP1_PRODUCTS], NozzleGeometry(0.06, 8.0),
+                                                        climb=(0.0, 30000.0)))]
+    for label, cfg in basics:
+        for c in validation.run_all(simulate(cfg)):
+            rows.append({"Case": label, "Check": c["check"], "Relative error": float(c["rel_error"]),
+                         "Pass": bool(c["passed"])})
+    return rows
 
 
 # =====================================================================
@@ -180,9 +225,11 @@ def full_controls(prefix: str, locked: dict | None = None) -> FullEngineConfig:
                         help="None: the discharge pressures are simply imposed. Gas generator: burn a little extra "
                              "propellant fuel-rich to spin the turbine, then dump it. Expander: the fuel heated in the "
                              "cooling jacket spins the turbine on its way to the injector.")
-    eta_t, pr, t_in = 0.6, 20.0, 900.0
+    eta_t, pr, t_in, eta_m = 0.6, 20.0, 900.0, 0.95
     if cycle != "none":
         eta_t = c.slider("Turbine efficiency [-]", 0.3, 0.85, 0.6, 0.05, key=prefix + "etat")
+        eta_m = c.slider("Mechanical efficiency (bearings, gears) [-]", 0.8, 1.0, 0.95, 0.01, key=prefix + "etam",
+                         help="Share of the turbine's power that reaches the pumps: η_m·W_turbine = W_pumps.")
         if cycle == "gas_generator":
             pr = c.slider("Turbine pressure ratio [-]", 2.0, 40.0, 20.0, 0.5, key=prefix + "prgg")
             t_in = c.slider("Turbine inlet temperature [K]", 600.0, 1200.0, 900.0, 10.0, key=prefix + "tin",
@@ -191,7 +238,7 @@ def full_controls(prefix: str, locked: dict | None = None) -> FullEngineConfig:
             pr = c.slider("Turbine pressure ratio [-]", 1.05, 3.0, 1.4, 0.05, key=prefix + "prex",
                           help="The turbine sits in the fuel line: the fuel pump must supply this ratio times the "
                                "injector inlet pressure.")
-    tp = Turbopump(cycle, eta_t, pr, t_in)
+    tp = Turbopump(cycle, eta_t, pr, t_in, eta_m)
 
     c.subheader("Mixing valves")
     fv = c.slider("Fuel mixing valve opening [%]", 0, 100, 100, 1, key=prefix + "fv") / 100
@@ -240,11 +287,22 @@ def full_controls(prefix: str, locked: dict | None = None) -> FullEngineConfig:
     pa, climb, t_open, t_close, t_end = environment_controls(c, prefix, locked, 2.0)
     ramp = min(ramp, 0.45 * (t_close - t_open))
 
+    c.subheader("Mid-burn valve event")
+    t_thr, lvl = None, 1.0
+    if c.checkbox("Throttle both mixing valves during the burn", key=prefix + "thr_on", disabled=L("throttle_time"),
+                  help="Operate the engine mid-run: at the chosen moment both valves close part-way. "
+                       "The chamber goes through a second transient to a new operating point."):
+        frac = c.slider("When [% of the burn]", 20, 80, 50, 5, key=prefix + "thr_t") / 100
+        lvl = c.slider("New opening [% of the set opening]", 20, 95, 60, 5, key=prefix + "thr_l") / 100
+        t_thr = t_open + frac * (t_close - t_open)
+        ramp = min(ramp, 0.45 * (t_close - t_thr), 0.45 * (t_thr - t_open))
+        c.caption(f"Valves move to {100*lvl:.0f}% at t = {t_thr:.2f} s")
+
     cfg = FullEngineConfig(propellant=prop, nozzle=geom, chamber_volume=lstar * geom.At, ambient_pressure=pa,
                            p_fuel_supply=p_f, p_ox_supply=p_o, pump_efficiency=eta_p, fuel_valve=fv, ox_valve=ov,
                            valve_cda_fuel=vf, valve_cda_ox=vo, inj_cda_fuel=inj_f, inj_cda_ox=inj_o,
                            cooling=cooling, jacket=jacket, film_fraction=film, turbopump=tp,
-                           m_fuel_tank0=mft, m_ox_tank0=mot, climb=climb,
+                           m_fuel_tank0=mft, m_ox_tank0=mot, climb=climb, throttle_time=t_thr, throttle_level=lvl,
                            valve_open_time=t_open, valve_close_time=t_close, valve_ramp=ramp, t_end=t_end)
 
     # live prediction of where the engine will settle (algebraic flow balance, no ODE)
@@ -423,6 +481,7 @@ def show_full(res, key="full"):
     st.plotly_chart(plots.engine_history(res), key=key + "_hist")
     climb_section(res, key)
     power_section(res, key)
+    full_energy_section(res, key)
     steady_section(res, key)
 
     st.markdown("#### Mixture-ratio performance map")
@@ -457,6 +516,29 @@ def show_full(res, key="full"):
     downloads(res, key)
 
 
+def full_energy_section(res, key):
+    """Part F energy balance for the whole Full Engine run (chamber first law + where the energy went)."""
+    st.markdown("#### Energy balance over the run")
+    eb = performance.engine_energy_balance(res)
+    a, b = st.columns([3, 2])
+    a.plotly_chart(plots.engine_energy_bars(eb), key=key + "_eb")
+    b.markdown("**Chamber first law** (transient control volume)")
+    b.latex(r"\Delta U_{c} = \int \dot H_{in}\,dt - \int \dot m_{out} h_c\,dt")
+    eff = 100 * eb["Jet kinetic energy (work output)"] / eb["Enthalpy into nozzle"] if eb["Enthalpy into nozzle"] > 0 else 0
+    lines = [f"- Nozzle conversion efficiency (jet KE ÷ enthalpy in): **{eff:.1f}%**",
+             f"- Pump work: **{eb['Pump work']:.3f} MJ** "
+             f"({100*eb['Pump work']/max(eb['Jet kinetic energy (work output)'], 1e-12):.2f}% of the jet energy)",
+             f"- Regenerative heat recycled wall → fuel: {eb['Heat recycled wall → fuel']:.2f} MJ",
+             f"- ΔU of the chamber over the run: {eb['Change in chamber energy ΔU']:.2e} MJ (it ends nearly empty)",
+             f"- Balance residual: {eb['residual']:.2e} MJ (relative {eb['relative residual']:.1e})"]
+    if "Turbine work" in eb:
+        lines.insert(2, f"- Turbine work: {eb['Turbine work']:.3f} MJ")
+    b.markdown("\n".join(lines))
+    b.caption("Ḣ_in includes the heat the fuel picked up in the jacket, which equals the heat the wall took from the "
+              "gas, so cooling recycles energy instead of losing it. The nozzle is adiabatic: what it receives leaves "
+              "as jet kinetic energy (useful work) or as enthalpy still in the hot exhaust.")
+
+
 def power_section(res, key):
     cfg = res.config
     if not cfg.turbopump.active:
@@ -466,7 +548,7 @@ def power_section(res, key):
     a, b = st.columns([3, 2])
     a.plotly_chart(plots.power_balance_history(res), key=key + "_pwr")
     b.latex(r"\dot W_{turbine} = \eta_t\,\dot m_t\,c_p T_{in}\left[1-PR^{-(\gamma-1)/\gamma}\right]")
-    b.latex(r"\dot W_{pumps} = \sum \dot m\,\Delta p / (\rho\,\eta_p)")
+    b.latex(r"\eta_m \dot W_{turbine} = \dot W_{pumps} = \sum \dot m\,\Delta p / (\rho\,\eta_p)")
     if cfg.turbopump.cycle == "gas_generator":
         d = DRIVE_GASES[cfg.propellant.name]
         frac = 100 * res.mdot_gg[k] / max(res.mdot_gg[k] + res.mdot_in[k], 1e-12)
@@ -477,16 +559,19 @@ def power_section(res, key):
         b.caption("Open cycle: the turbine gas does no useful work after the turbine, so every kg of it lowers the "
                   "whole engine's Isp. Higher turbine pressure ratio or inlet temperature → less GG flow.")
     else:
-        margin = res.turbine_power[k] - res.pump_power[k]
+        margin = delivered_power(cfg, res.turbine_power[k]) - res.pump_power[k]
         b.markdown(f"- Fuel enters the turbine at **{res.T_fuel_inj[k]:.0f} K** (heated in the jacket)\n"
-                   f"- Turbine **{res.turbine_power[k]/1e3:.1f} kW** vs pumps **{res.pump_power[k]/1e3:.1f} kW**: "
+                   f"- Turbine **{res.turbine_power[k]/1e3:.1f} kW** × η_m {cfg.turbopump.mechanical_efficiency:.2f} "
+                   f"= {delivered_power(cfg, res.turbine_power[k])/1e3:.1f} kW to the shaft, pumps need "
+                   f"**{res.pump_power[k]/1e3:.1f} kW**: "
                    + ("**cycle closes** ✅" if margin >= 0 else "**cycle does not close** ❌"))
         b.caption("Closed cycle: no propellant is dumped, but the turbine can only use the heat the jacket picks up, "
                   "which limits how high the chamber pressure can go.")
 
 
-def save_button(col, res, key):
-    label = col.text_input("Label", f"Run {len(ss.saved_runs)+1}", label_visibility="collapsed", key=key + "_lbl")
+def save_button(col, res, key, default_label=None):
+    n = len(ss.saved_runs) + 1
+    label = col.text_input("Label", default_label or f"Run {n}", label_visibility="collapsed", key=f"{key}_lbl{n}")
     if col.button("💾 Save for comparison", key=key + "_save"):
         ss.saved_runs.append((label, res))
         st.toast(f"Saved '{label}'")
@@ -505,6 +590,8 @@ An integrated **steady-flow + transient** system (AME 310, Part F). Pick a modul
 | **Free Play · Basic Lab** | Chamber + converging–diverging nozzle. Learn choking, shocks, over/under-expansion. |
 | **Free Play · Full Engine Lab** | Tanks → pumps → mixing valves → regenerative cooling jacket → injector → chamber → nozzle. |
 | **Mission Mode** | Engineering challenges, scored on efficiency and hardware limits. |
+| **Investigations Lab** | The five report investigations (O/F, cooling, channels, expansion vs altitude, L*) with plots and CSV/JSON downloads. |
+| **Validation & Benchmarks** | Textbook, NASA CEA and standard-atmosphere benchmarks, a conservation suite over 15 engines, and a live solver-tolerance study. |
 | **Sweep Mode** | Vary one Full Engine input over a range and plot how Isp, thrust, wall temperature, pump power… respond. Export the table as CSV. |
 | **Comparison Mode** | Save runs from either lab and overlay them. |
 | **Assumptions** | The modeling assumptions behind every component. |
@@ -605,6 +692,10 @@ def page_missions():
     st.caption(("Score: " if out.passed else "Score if all objectives were met: ") + out.score_text)
     for tip in out.tips:
         st.write("💡 " + tip)
+    a, b = st.columns([1, 2])
+    save_button(a, res, "ms_" + key, f"{mis.title.split(' · ')[0]} · attempt {n_try}"
+                + (" ✅" if out.passed else " ❌"))
+    b.caption("Save a failing and a passing attempt, then open Comparison Mode to see exactly what changed.")
     st.divider()
     (show_full if full else show_basic)(res, "ms_" + key)
 
@@ -707,6 +798,140 @@ def page_sweep():
                "wall temperature and Isp cost · L* vs start-up time (tick the transient box).")
 
 
+# ---------------------------------------------------------------- Investigations Lab
+def _inv_tables(name, d):
+    """(figure, findings text, {table name: DataFrame}) for one investigation."""
+    if name.startswith("1"):
+        best = max(d["valve_sweep"], key=lambda r: r["isp"])
+        text = (f"Best Isp at O/F ≈ **{d['best_isp_of']:.2f}** ({d['best_isp']:.1f} s at {d['map_p_c_bar']:.1f} bar), "
+                f"fuel-rich of the hottest flame (O/F ≈ {d['peak_T_of']:.2f}, {d['peak_T']:.0f} K): exhaust velocity "
+                "scales with √(T/M), and fuel-rich exhaust has lighter molecules. Sweeping the LOX valve, the whole "
+                f"engine peaks at {best['isp']:.1f} s with the valve {best['ox_valve_pct']}% open (O/F {best['of']:.2f}); "
+                "opening it further raises thrust and wall temperature but lowers Isp.")
+        return plots.inv_mixture_figure(d), text, {"valve_sweep": pd.DataFrame(d["valve_sweep"]),
+                                                   "isp_vs_of_map": pd.DataFrame(d["map"])}
+    if name.startswith("2"):
+        rows = d
+        parts = []
+        for p in dict.fromkeys(r["propellant"] for r in rows):
+            rg = next(r for r in rows if r["propellant"] == p and r["cooling"] == "regen")
+            no = next(r for r in rows if r["propellant"] == p and r["cooling"] == "none")
+            parts.append(f"{p}: {no['Twg_max']:.0f} K bare → {rg['Twg_max']:.0f} K cooled "
+                         f"(fuel +{rg['T_fuel_out'] - no['T_fuel_out']:.0f} K, Isp {rg['isp'] - no['isp']:+.1f} s)")
+        text = ("Without a jacket the wall floats to the gas recovery temperature and would melt. With it, "
+                "the wall stays hundreds of kelvin cooler and the heat goes back into the chamber in the fuel, so "
+                "Isp barely changes; the cost is pressure drop and pump power.  \n" + "  \n".join(parts))
+        return plots.inv_cooling_figure(rows), text, {"cooling": pd.DataFrame(rows)}
+    if name.startswith("3"):
+        ok = [r for r in d["count"] if r["fits"] and r["Twg_max"] <= r["wall_limit"]]
+        text = ("More (narrower-pitch) channels raise coolant velocity and the coolant-side coefficient h_c, cooling "
+                "the wall, but Δp ∝ v² so pump power climbs, and past a point the channels no longer fit around the "
+                "throat. Taller channels add fin area but slow the coolant down. "
+                + (f"Channel counts that keep the wall under its limit and fit: {ok[0]['n_channels']}–{ok[-1]['n_channels']}."
+                   if ok else "No channel count both fits and keeps the wall under its limit at these settings."))
+        return plots.inv_channels_figure(d), text, {"channel_count": pd.DataFrame(d["count"]),
+                                                    "channel_height": pd.DataFrame(d["height"])}
+    if name.startswith("4"):
+        best = d["best"]
+        text = ("Each altitude has its own best expansion ratio (exit pressure = ambient). ✕ markers flag "
+                "separation risk (pe < 0.4 pa).  \n" + "  \n".join(
+                    f"{a}: best ε = {b['eps']} → {b['isp']:.1f} s" for a, b in best.items()))
+        return plots.inv_expansion_figure(d), text, {"expansion_vs_altitude": pd.DataFrame(d["rows"])}
+    rows = d
+    err = max(abs(r["t90_ms"] - r["t90_theory_ms"]) / r["t90_ms"] for r in rows)
+    text = ("The chamber is a storage volume: its filling time constant τ = L*·c*/(R·T0) grows linearly with L*, "
+            "independent of chamber pressure. The simulated rise time follows the first-order theory "
+            f"(largest difference {100*err:.0f}%; the adiabatic chamber fills a little faster than the isothermal "
+            "estimate). Short L* starts fast but leaves less residence time for complete combustion.")
+    return plots.inv_lstar_figure(rows), text, {"lstar": pd.DataFrame(rows)}
+
+
+def page_investigations():
+    st.header("Investigations Lab · the five report investigations")
+    st.caption("Each investigation runs the physics core at the app's default Full Engine settings (LOX/methane, "
+               "62 mm throat, ε = 6, L* = 1.1 m) and changes one thing. These are the same numbers "
+               "tools/run_investigations.py writes for the report. Use Sweep Mode to explore your own baseline.")
+    names = list(investigations.INVESTIGATIONS)
+    tabs = st.tabs(names)
+    for name, tab in zip(names, tabs):
+        with tab:
+            with st.spinner("Running…"):
+                d = run_investigation(name)
+            fig, text, tables = _inv_tables(name, d)
+            st.plotly_chart(fig, key="inv_fig_" + name[0])
+            st.markdown("**What it shows:** " + text)
+            cols = st.columns(len(tables) + 1)
+            for col, (tname, df) in zip(cols, tables.items()):
+                col.download_button(f"⬇️ {tname}.csv", export.to_csv(df), file_name=f"investigation{name[0]}_{tname}.csv",
+                                    mime="text/csv", key=f"inv_csv_{name[0]}_{tname}")
+            cols[-1].download_button("⬇️ all data (JSON)",
+                                     json.dumps(d, indent=1, default=lambda o: o.item() if hasattr(o, "item") else str(o)),
+                                     file_name=f"investigation{name[0]}.json", mime="application/json",
+                                     key=f"inv_json_{name[0]}")
+            with st.expander("Data table"):
+                for tname, df in tables.items():
+                    st.caption(tname)
+                    st.dataframe(df, hide_index=True)
+            st.caption("Tip: the camera icon on each chart (top right, on hover) saves it as a PNG for the report.")
+
+
+# ---------------------------------------------------------------- Validation & Benchmarks
+def _bench_table(rows):
+    df = pd.DataFrame(rows)
+    df["Pass"] = df["Pass"].map(lambda v: "✅" if v else "❌")
+    return df
+
+
+def page_validation():
+    st.header("Validation & Benchmarks")
+    st.caption("Section 6 of the project brief: thermodynamic relationships, mass and energy conservation and "
+               "solver-setting stability, with quantitative evidence.")
+
+    st.markdown("#### 1 · Gas dynamics vs published γ = 1.4 tables")
+    st.dataframe(_bench_table(validation.gas_dynamics_benchmarks()), hide_index=True)
+    st.markdown("#### 2 · Combustion table vs NASA CEA")
+    st.dataframe(_bench_table(validation.combustion_benchmarks()), hide_index=True)
+    st.caption("The model's c* is frozen-γ (calorically perfect gas), which is why it sits a few % under CEA's "
+               "equilibrium value.")
+    st.markdown("#### 3 · Standard atmosphere vs the 1976 tables")
+    st.dataframe(_bench_table(validation.atmosphere_benchmarks()), hide_index=True)
+
+    st.markdown("#### 4 · Conservation across operating points")
+    st.caption("Every mass/energy check from the labs, on 15 different engines: all three propellants with and "
+               "without cooling, both power cycles, film cooling, a climb, a mid-burn throttle, and the Basic Lab "
+               "feed modes.")
+    if st.button("▶ Run the conservation suite (~5 s)", key="val_cons") or ss.get("val_cons_done"):
+        ss.val_cons_done = True
+        with st.spinner("Simulating 15 engines…"):
+            rows = run_conservation_suite()
+        df = pd.DataFrame(rows)
+        n_ok = int(df["Pass"].sum())
+        (st.success if n_ok == len(df) else st.error)(
+            f"{n_ok} of {len(df)} checks pass · worst relative error {df['Relative error'].max():.1e}")
+        st.dataframe(df.assign(Pass=df["Pass"].map(lambda v: "✅" if v else "❌")), hide_index=True)
+        st.download_button("⬇️ conservation_suite.csv", export.to_csv(df), file_name="conservation_suite.csv",
+                           mime="text/csv", key="val_cons_dl")
+
+    st.markdown("#### 5 · Solver-setting sensitivity")
+    st.caption("The same engine integrated with loose and tight tolerances, and with coarse and fine output grids. "
+               "Results that change by less than 0.1% show the answer comes from the physics, not the solver. "
+               "Uses your most recent Free Play run, or the default engine if you have not run one.")
+    c1, c2 = st.columns(2)
+    if c1.button("▶ Full Engine tolerance study", key="val_full"):
+        cfg = ss.last_full.config if ss.last_full is not None else investigations.base_cfg()
+        with st.spinner("Running four simulations…"):
+            ss.val_full_rows = run_solver_study("full", cfg)
+    if c2.button("▶ Basic Lab tolerance study", key="val_basic"):
+        cfg = (ss.last_basic.config if ss.last_basic is not None
+               else EngineConfig(GASES[RP1_PRODUCTS], NozzleGeometry(0.06, 8.0)))
+        with st.spinner("Running two simulations…"):
+            ss.val_basic_rows = run_solver_study("basic", cfg)
+    for label, k in (("Full Engine", "val_full_rows"), ("Basic Lab", "val_basic_rows")):
+        if ss.get(k):
+            st.caption(label)
+            st.dataframe(_bench_table(ss[k]), hide_index=True)
+
+
 def page_assumptions():
     st.header("Modeling assumptions")
     st.markdown("""
@@ -723,13 +948,14 @@ kinetic/potential energy neglected. Liquid propellants are incompressible with c
 **Pumps (SSSF)** — incompressible, W = ṁΔp/(ρη); discharge pressure is set directly. Tank pressure 3 bar.
 
 **Turbopump (SSSF)** — optional power cycle that drives the pumps. Turbine: adiabatic ideal gas,
-w = η_t c_p T_in [1 − PR^(−(γ−1)/γ)]. *Gas generator*: extra propellant burnt fuel-rich (representative drive-gas
+w = η_t c_p T_in [1 − PR^(−(γ−1)/γ)]; shaft balance η_m·W_turbine = W_pumps. *Gas generator*: extra propellant burnt fuel-rich (representative drive-gas
 properties), drawn from the tanks and dumped; sized each instant so turbine power = pump power; its exhaust thrust is
 neglected. *Expander*: jacket-heated fuel (treated as ideal-gas vapour for the turbine, liquid for the line
 hydraulics) expands through a fixed pressure ratio in the fuel line. Power balance only: no shaft inertia, the pump
 pressures stay as set and the app reports whether the turbine could sustain them.
 
 **Mixing valves & injector (SSSF)** — orifices, Δp = ṁ²/(2ρ(C_dA)²); valve opening scales the area linearly.
+An optional mid-burn event closes both valves to a set fraction of their opening over one stroke time.
 
 **Cooling jacket (SSSF heat exchanger)** — 1-D radial resistances: Bartz gas-side coefficient, wall conduction,
 Dittus–Boelter coolant side with rib fin effect; Darcy friction for pressure drop; constant coolant properties,
@@ -759,8 +985,8 @@ relations + Brent root finding; steady operating point from an algebraic flow ba
 
 
 PAGES = {"Main Menu": page_menu, "Free Play · Basic Lab": page_basic, "Free Play · Full Engine Lab": page_full,
-         "Mission Mode": page_missions, "Sweep Mode": page_sweep, "Comparison Mode": page_compare,
-         "Assumptions": page_assumptions}
+         "Mission Mode": page_missions, "Sweep Mode": page_sweep, "Investigations Lab": page_investigations,
+         "Comparison Mode": page_compare, "Validation & Benchmarks": page_validation, "Assumptions": page_assumptions}
 page = st.sidebar.radio("Module", list(PAGES))
 page_scoreboard_sidebar()
 st.sidebar.divider()

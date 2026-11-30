@@ -389,7 +389,8 @@ def build_scene(res, n_frames=N_FRAMES, height=760):
         if getattr(cfg, "climb", None):
             s += f"  ·  altitude {res.altitude[k]/1000:.1f} km (pa {res.pa[k]/1e5:.3f} bar)"
         if full:
-            s += (f"  ·  O/F {res.of_in[k]:.2f}  ·  T_c {res.T_c[k]:.0f} K  ·  wall {res.T_wg_max[k]:.0f} K"
+            of = f"{res.of_in[k]:.2f}" if np.isfinite(res.of_in[k]) else "— (one propellant only)"
+            s += (f"  ·  O/F {of}  ·  T_c {res.T_c[k]:.0f} K  ·  wall {res.T_wg_max[k]:.0f} K"
                   f"  ·  fuel {res.T_fuel_inj[k]:.0f} K") if res.mdot_in[k] > 1e-9 else "  ·  valves closed"
         return s + f"  ·  {res.regime[k]}"
 

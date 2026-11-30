@@ -242,7 +242,8 @@ def test_gas_generator_closes_power_balance_and_costs_isp():
                            turbopump=Turbopump("gas_generator", pressure_ratio=20.0, T_inlet=900.0))
     res = simulate_engine(cfg)
     k = res.steady_index()
-    assert res.turbine_power[k] == pytest.approx(res.pump_power[k], rel=1e-9)
+    # shaft balance: turbine power less bearing/gear losses = pump power
+    assert cfg.turbopump.mechanical_efficiency * res.turbine_power[k] == pytest.approx(res.pump_power[k], rel=1e-9)
     assert 0.005 < res.mdot_gg[k] / res.mdot_in[k] < 0.08                # a few % of the main flow
     assert res.isp_system[k] < res.isp[k]
     assert res.M_gg[-1] > 0
@@ -303,3 +304,110 @@ def test_export_tables():
                                   chamber_volume=1e-4, valve_area=3e-5, valve_close_time=5, t_end=6, ambient_pressure=0))
     assert "Tank pressure [bar]" in export.history_frame(basic)
     assert len(export.summary_frame(basic)) > 5
+
+
+# ---------------------------------------------------------------- mid-burn throttle, energy balance, benchmarks
+def test_mid_burn_throttle_settles_to_new_steady_point():
+    P = PROPELLANTS["LOX / Methane"]
+    cfg = FullEngineConfig(P, NozzleGeometry(0.062, 6.0), valve_close_time=3.05, t_end=3.6,
+                           throttle_time=1.5, throttle_level=0.6)
+    res = simulate_engine(cfg)
+    before = int(np.searchsorted(res.t, 1.45))
+    k = res.steady_index()
+    assert res.t[k] > cfg.throttle_time + cfg.valve_ramp
+    assert res.p_c[k] < 0.95 * res.p_c[before] and res.thrust[k] < res.thrust[before]
+    assert res.p_c[k] == pytest.approx(steady_operating_point(cfg, stroke=0.6)["p_c"], rel=1e-3)
+    for c in validation.engine_checks(res):
+        assert c["passed"], c
+
+
+def test_full_engine_energy_balance_closes():
+    from core.performance import engine_energy_balance
+    res = simulate_engine(FullEngineConfig(PROPELLANTS["LOX / Methane"], NozzleGeometry(0.062, 6.0),
+                                           turbopump=Turbopump("gas_generator")))
+    eb = engine_energy_balance(res)
+    assert eb["relative residual"] < 1e-9
+    assert 0 < eb["Jet kinetic energy (work output)"] < eb["Enthalpy into nozzle"]
+    assert eb["Turbine work"] > eb["Pump work"] > 0          # turbine also covers the mechanical losses
+
+
+def test_reference_benchmarks_pass():
+    for rows in (validation.gas_dynamics_benchmarks(), validation.combustion_benchmarks(),
+                 validation.atmosphere_benchmarks()):
+        assert rows and all(r["Pass"] for r in rows), [r for r in rows if not r["Pass"]]
+
+
+def test_solver_sensitivity_studies_pass():
+    rows = validation.engine_solver_sensitivity(FullEngineConfig(PROPELLANTS["LOX / Methane"], NozzleGeometry(0.062, 6.0)))
+    rows += validation.basic_solver_sensitivity(EngineConfig(GASES["LOX/RP-1 products (O/F 2.4)"], NozzleGeometry(0.06, 8.0)))
+    assert all(r["Pass"] for r in rows), rows
+
+
+def test_five_investigations_run_and_show_expected_physics():
+    from core.investigations import INVESTIGATIONS
+    d = {k[0]: f() for k, f in INVESTIGATIONS.items()}
+    assert len(d) == 5
+    assert d["1"]["best_isp_of"] < d["1"]["peak_T_of"]                 # best Isp is fuel-rich of peak flame T
+    for p in PROPELLANTS:                                              # regen jacket always cools the wall
+        rg = next(r for r in d["2"] if r["propellant"] == p and r["cooling"] == "regen")
+        no = next(r for r in d["2"] if r["propellant"] == p and r["cooling"] == "none")
+        assert rg["Twg_max"] < no["Twg_max"]
+    eps = [d["4"]["best"][a]["eps"] for a in ("Sea level", "10 km", "Vacuum")]
+    assert eps == sorted(eps) and eps[0] < eps[-1]                     # higher altitude -> bigger best nozzle
+    t90 = [r["t90_ms"] for r in d["5"]]
+    assert t90 == sorted(t90)                                          # longer L* -> slower start-up
+
+
+# ---------------------------------------------------------------- regression tests for reviewed bugs
+from core.cooling import solve_jacket
+
+
+@pytest.mark.parametrize("mdot", [1e-7, 1e-5, 1e-3, 0.1, 1.5])
+def test_jacket_stays_bounded_at_any_coolant_flow(mdot):
+    P = PROPELLANTS["LOX / Methane"]
+    gas = P.products(3.0)
+    js = solve_jacket(NozzleGeometry(0.062, 6.0), 0.1, CoolingJacket(), P.fuel, gas, 40e5, 3400.0, mdot)
+    assert P.fuel.T_tank - 1e-9 <= js.T_out <= js.T_aw.max() + 1e-9
+    assert np.all(js.T_cool <= js.T_aw.max() + 1e-9)
+    assert np.all((js.T_wg >= P.fuel.T_tank - 1e-9) & (js.T_wg <= js.T_aw.max() + 1e-9))
+    assert js.Q_total == pytest.approx(mdot * P.fuel.cp * (js.T_out - P.fuel.T_tank), rel=1e-12)
+
+
+def test_missions_score_zero_flow_instead_of_crashing():
+    P = PROPELLANTS["LOX / Methane"]
+    runs = {"booster": simulate(EngineConfig(GASES["LOX/RP-1 products (O/F 2.4)"], NozzleGeometry(0.06, 8.0), throttle=0.0,
+                                             valve_close_time=1.05, t_end=1.5)),
+            "mixture": simulate_engine(FullEngineConfig(P, NozzleGeometry(0.062, 6.0), fuel_valve=0.0, ox_valve=0.0,
+                                                        valve_close_time=1.5, t_end=1.9)),
+            "cooling": simulate_engine(FullEngineConfig(P, NozzleGeometry(0.062, 6.0), fuel_valve=0.0, ox_valve=0.0,
+                                                        valve_close_time=1.5, t_end=1.9))}
+    import warnings
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        for key, res in runs.items():
+            out = MISSIONS[key].evaluate(res)
+            assert not out.passed and out.score == 0.0
+
+
+def test_throttle_ramps_are_not_counted_as_steady_burn():
+    cfg = FullEngineConfig(PROPELLANTS["LOX / Methane"], NozzleGeometry(0.062, 6.0), throttle_time=1.0,
+                           throttle_level=0.5, valve_close_time=2.05, t_end=2.6)
+    res = simulate_engine(cfg)
+    in_ramp = (res.t < cfg.valve_open_time + cfg.valve_ramp) | (res.t > cfg.valve_close_time - cfg.valve_ramp)
+    assert not np.any(res.full_burn() & in_ramp)
+    assert res.full_burn().any()
+
+
+def test_summary_counts_gas_generator_propellant():
+    res = simulate_engine(FullEngineConfig(PROPELLANTS["LOX / Methane"], NozzleGeometry(0.062, 6.0),
+                                           turbopump=Turbopump("gas_generator")))
+    from core.performance import comparison_metrics
+    assert res.summary()["Propellant used [kg]"] == pytest.approx(comparison_metrics(res)["Propellant used [kg]"])
+    assert res.summary()["Propellant used [kg]"] > res.M_in[-1]
+
+
+def test_oxidizer_only_flow_heats_bare_wall_to_recovery_temperature():
+    res = simulate_engine(FullEngineConfig(PROPELLANTS["LOX / Methane"], NozzleGeometry(0.062, 6.0), fuel_valve=0.0))
+    k = res.steady_index()
+    assert res.mdot_f[k] == 0.0 and res.mdot_out[k] > 0
+    assert res.T_wg_max[k] == pytest.approx(res.jackets[k].T_aw.max())
