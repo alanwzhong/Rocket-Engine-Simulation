@@ -148,3 +148,98 @@ def test_top_bar_saved_runs_panel():
     at.button(key="top_rm_0").click().run()                 # remove it from the top-bar panel
     _ok(at)
     assert len(at.session_state["saved_runs"]) == 0
+
+
+# ---------------------------------------------------------------- lab settings, run identity and the top bar
+def _top_bar_text(at):
+    return " ".join(m.value for m in at.markdown if "tb-" in m.value)
+
+
+def _notice(at):
+    return [w for w in at.warning if "Previous run" in w.value]
+
+
+def test_lab_settings_survive_navigation_and_top_bar_shows_latest_run():
+    at = _open("Free Play · Full Engine Lab")
+    at.button(key="fe_go").click().run()
+    _ok(at)
+    full_thrust = at.session_state["last_full"].thrust.max()
+    at.sidebar.button(key="nav_" + _slug("Free Play · Basic Lab")).click().run()
+    at.slider(key="fp_mdot").set_value(7.0).run()
+    at.button(key="fp_go").click().run()
+    _ok(at)
+    res = at.session_state["last_basic"]
+    assert res.config.mdot_feed == pytest.approx(7.0)
+    assert not _notice(at)
+
+    at.sidebar.button(key="nav_" + _slug("Comparison Mode")).click().run()
+    at.sidebar.button(key="nav_" + _slug("Free Play · Basic Lab")).click().run()
+    _ok(at)
+    assert at.slider(key="fp_mdot").value == pytest.approx(7.0)       # restored, not back to 5.0
+    assert not _notice(at)                                            # controls still match the displayed run
+
+    bar = _top_bar_text(at)
+    assert "Free Play · Basic Lab" in bar and "Full Engine" not in bar
+    assert f"{res.thrust.max()/1e3:.2f} kN" in bar
+    assert f"{full_thrust/1e3:.2f} kN" not in bar
+    assert "Peak thrust" in bar and "Isp at peak thrust" in bar
+
+    at.button(key="fp_save").click().run()
+    _ok(at)
+    label, saved = at.session_state["saved_runs"][-1]
+    assert saved is res and saved.config.mdot_feed == pytest.approx(7.0)
+    assert "Free Play · Basic Lab" in _top_bar_text(at)              # saving does not change the header
+
+
+def test_editing_after_a_run_marks_the_result_as_previous():
+    at = _open("Free Play · Basic Lab")
+    at.button(key="fp_go").click().run()
+    shown = at.session_state["last_basic"]
+    at.slider(key="fp_mdot").set_value(9.0).run()
+    _ok(at)
+    assert _notice(at)
+    assert at.session_state["last_basic"] is shown                    # the displayed run is unchanged
+    table = at.dataframe[0].value
+    row = table[table["Setting (SI units)"] == "mdot_feed"].iloc[0]
+    assert row["Changed"] and float(row["That run"]) == pytest.approx(shown.config.mdot_feed)
+    assert "Free Play · Basic Lab" in _top_bar_text(at)
+
+    at.button(key="fp_save").click().run()                           # Save stores the displayed run
+    assert at.session_state["saved_runs"][-1][1] is shown
+    at.button(key="fp_go").click().run()
+    _ok(at)
+    assert not _notice(at)
+    assert at.session_state["last_basic"].config.mdot_feed == pytest.approx(9.0)
+
+
+def test_basic_and_full_settings_are_independent():
+    at = _open("Free Play · Basic Lab")
+    at.slider(key="fp_eps").set_value(12.0).run()
+    at.sidebar.button(key="nav_" + _slug("Free Play · Full Engine Lab")).click().run()
+    at.slider(key="fe_eps").set_value(20.0).run()
+    at.sidebar.button(key="nav_" + _slug("Free Play · Basic Lab")).click().run()
+    _ok(at)
+    assert at.slider(key="fp_eps").value == pytest.approx(12.0)
+    at.sidebar.button(key="nav_" + _slug("Free Play · Full Engine Lab")).click().run()
+    assert at.slider(key="fe_eps").value == pytest.approx(20.0)
+
+
+def test_mission_run_becomes_the_top_bar_run():
+    at = _open("Free Play · Basic Lab")
+    at.button(key="fp_go").click().run()
+    at.sidebar.button(key="nav_" + _slug("Mission Mode")).click().run()
+    at.button(key="attempt_booster").click().run()
+    _ok(at)
+    res = at.session_state["last_mission"][1]
+    bar = _top_bar_text(at)
+    assert "Mission Mode" in bar and f"{res.thrust.max()/1e3:.2f} kN" in bar
+
+
+def test_basic_preview_is_labelled_adiabatic_with_wall_loss():
+    at = _open("Free Play · Basic Lab")
+    assert any("Live preview" in c.value for c in at.caption)
+    assert not any("Adiabatic estimate" in c.value for c in at.caption)
+    at.slider(key="fp_hA").set_value(500.0).run()
+    _ok(at)
+    assert any("Adiabatic estimate" in c.value and "excluding" in c.value for c in at.caption)
+    assert any(m.label == "Thrust (adiabatic est.)" for m in at.metric)

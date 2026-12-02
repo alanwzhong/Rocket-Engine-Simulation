@@ -52,8 +52,15 @@ GREY, STEEL = "#8a8f98", "#5b6068"
 PLUME = [[0.0, "rgb(255,250,220)"], [0.25, "rgb(255,214,102)"], [0.6, "rgb(250,130,40)"], [1.0, "rgb(150,40,20)"]]
 SOLID_LIGHT = dict(ambient=0.7, diffuse=0.6, specular=0.2)
 
+# Text in the 3-D scene: one family, three fixed sizes. Text re-sent in animation frames must carry its font
+# again, otherwise Plotly falls back to its default size for 3-D text and labels jump between sizes.
+FONT = "Inter, Source Sans Pro, Segoe UI, Helvetica Neue, Arial, sans-serif"
+NAME_FONT = dict(family=FONT, size=15, color="#e2e8f0")     # part names
+VALUE_FONT = dict(family=FONT, size=18, color="#f8fafc")    # live values on the engine
+STATION_FONT = dict(family=FONT, size=14, color="#0f172a")  # numbers inside the station markers
+
 N_FRAMES = 140         # requested animation frames (duplicates in the fast start-up merge: ~100 distinct)
-FRAME_MS = 60          # target time per frame during playback
+FRAME_MS = 35          # pause between frames during playback (each frame also takes its own render time)
 DOT_STEP = 0.12        # flow dots advance this fraction of their spacing per frame (small = smooth motion)
 
 
@@ -324,25 +331,28 @@ def build_scene(res, n_frames=N_FRAMES, height=900):
     for rad, zz, text in ((rt, 0.0, "throat"), (0.5 * (rt + re), -0.6 * x_exit, "nozzle")):
         label(0.0, -1.18 * (max(rad, rt) + skin) - 0.15 * rc, zz, text, "bottom center")
     add(go.Scatter3d(x=labels["x"], y=labels["y"], z=labels["z"], text=labels["text"], mode="text",
-                     textposition=labels["pos"], textfont=dict(size=13, color="#e2e8f0"),
+                     textposition=labels["pos"], textfont=NAME_FONT,
                      hoverinfo="skip", showlegend=False))
 
     # live labels on the engine itself (updated every frame): chamber gas temperature under the chamber,
-    # and the nozzle's flow regime with exit Mach and p_e/p_a at the exit
+    # and the nozzle's flow regime with exit Mach and pe/pa at the exit
     def live_text(k):
         flowing = res.mdot_out[k] > 0
         # the Basic Lab already has a chamber-temperature gauge, so only the full engine shows it here
-        chamber = f"combustion chamber<br><b>{res.T_c[k]:.0f} K</b>" if full else "combustion chamber"
+        chamber = (f"combustion chamber<br><b>T<sub>c</sub> = {res.T_c[k]:.0f} K</b>" if full
+                   else "combustion chamber")
         if not flowing:
             return [chamber, "<b>NO FLOW</b>"]
         regime = res.regime[k].split(" (")[0].upper()
-        ratio = "vacuum" if pa[k] <= 0 else f"p_e/p_a {res.pe[k]/pa[k]:.2f}"
-        return [chamber, f"<b>{regime}</b><br>Mach {res.Me[k]:.2f} · {ratio}"]
+        ratio = "vacuum" if pa[k] <= 0 else f"p<sub>e</sub>/p<sub>a</sub> = {res.pe[k]/pa[k]:.2f}"
+        return [chamber, f"<b>{regime}</b><br>M<sub>e</sub> = {res.Me[k]:.2f} · {ratio}"]
 
+    # Changing 3-D text is expensive: Plotly re-triangulates every glyph whenever a text trace changes, which made
+    # each frame spike to ~85 ms. So this trace only marks WHERE the live values go (invisible, never updated);
+    # player_html draws the values as HTML labels projected onto these points.
     add(go.Scatter3d(x=[0.0, 0.0], y=[-1.18 * (rc + skin) - 0.15 * rc, -(re + skin) - 0.55 * rc],
-                     z=[-(x_inj + 0.5 * (x_conv - x_inj)), -(x_exit + 0.35 * re)], mode="text",
-                     text=live_text(k_show), textposition=["bottom center", "bottom right"],
-                     textfont=dict(size=14, color="#f8fafc"), hoverinfo="skip", showlegend=False), "live")
+                     z=[-(x_inj + 0.6 * (x_conv - x_inj)), -(x_exit + 0.35 * re)], mode="markers",
+                     marker=dict(size=1, opacity=0.0), hoverinfo="skip", showlegend=False, name="live"), "live")
 
     # ---------------- numbered stations with hover cards ----------------
     # 1 injector face · 2 end of the chamber · 3 throat · 4 nozzle exit. Hover text is refreshed every frame.
@@ -373,7 +383,8 @@ def build_scene(res, n_frames=N_FRAMES, height=900):
             return f"p {p_/1e5:.2f} bar · T {T:.0f} K<br>Mach {M:.2f} · V {V:.0f} m/s"
         inflow = (f"O/F {res.of_in[k]:.2f} · " if full and np.isfinite(res.of_in[k]) else "") + \
                  f"ṁ in {res.mdot_in[k]:.2f} kg/s"
-        exit_ = (f"{res.regime[k]}<br>Mach {res.Me[k]:.2f} · p_e {res.pe[k]/1e5:.3f} bar vs p_a {pa[k]/1e5:.3f} bar"
+        exit_ = (f"{res.regime[k]}<br>M<sub>e</sub> = {res.Me[k]:.2f} · p<sub>e</sub> = {res.pe[k]/1e5:.3f} bar vs "
+                 f"p<sub>a</sub> = {pa[k]/1e5:.3f} bar"
                  f"<br>thrust {res.thrust[k]/1e3:.2f} kN · Isp {res.isp[k]:.0f} s") if fl else "no flow"
         return [
             f"<b>① Injector face</b> (SSSF)<br>propellant enters the chamber and burns<br>{inflow}<br>{line(0)}",
@@ -386,8 +397,11 @@ def build_scene(res, n_frames=N_FRAMES, height=900):
         ]
 
     add(go.Scatter3d(x=[0.0] * 4, y=[st_y] * 4, z=[-v for v in st_x], mode="markers+text", text=["1", "2", "3", "4"],
-                     textfont=dict(size=13, color="#0f172a"), textposition="middle center",
+                     textfont=STATION_FONT, textposition="middle center",
                      marker=dict(size=17, color="#f8fafc", line=dict(color="#0f172a", width=2)),
+                     hoverinfo="skip", name="Station numbers"))         # static: never re-sent in frames
+    add(go.Scatter3d(x=[0.0] * 4, y=[st_y] * 4, z=[-v for v in st_x], mode="markers",
+                     marker=dict(size=22, color="#ffffff", opacity=0.01),
                      hovertext=station_cards(k_show), hoverinfo="text", name="Stations"), "stations")
     # dotted guide lines from each station marker down to the engine wall
     gx, gy, gz = [], [], []
@@ -512,7 +526,7 @@ def build_scene(res, n_frames=N_FRAMES, height=900):
         sep = "   ·   "
         parts = [f"<b>t = {res.t[k]:.3f} s</b>"]
         if getattr(cfg, "climb", None):
-            parts.append(f"altitude {res.altitude[k]/1000:.1f} km (p_a {res.pa[k]/1e5:.3f} bar)")
+            parts.append(f"altitude {res.altitude[k]/1000:.1f} km (p<sub>a</sub> = {res.pa[k]/1e5:.3f} bar)")
         if full:
             parts.append(f"fuel into injector {res.T_fuel_inj[k]:.0f} K" if res.mdot_in[k] > 1e-9
                          else "valves closed")
@@ -537,6 +551,7 @@ def build_scene(res, n_frames=N_FRAMES, height=900):
                        if gs.get("limit") else None)))
 
     frames = []
+    live_values = {str(k): live_text(k) for k in idx}
     for n_f, k in enumerate(idx):
         phase = (n_f * DOT_STEP) % 1.0
         m = np.array(profs[k]["M"])
@@ -559,7 +574,6 @@ def build_scene(res, n_frames=N_FRAMES, height=900):
         gx_, gy_, gz_ = gas_dots(k, phase)
         data.append(go.Scatter3d(x=gx_, y=gy_, z=gz_)); tr.append(dyn["gdots"])
         data.append(go.Scatter3d(hovertext=station_cards(k))); tr.append(dyn["stations"])
-        data.append(go.Scatter3d(text=live_text(k))); tr.append(dyn["live"])
         if "info" in dyn:
             data.append(go.Scatter3d(hovertext=info_cards(k))); tr.append(dyn["info"])
         for n_g, gs in enumerate(gauges):
@@ -589,7 +603,7 @@ def build_scene(res, n_frames=N_FRAMES, height=900):
                    xaxis=dict(range=[-z_max, -z_min], **axis), yaxis=dict(range=[-half, half], **axis),
                    zaxis=dict(range=[-half, half], **axis), aspectmode="manual",
                    aspectratio=dict(x=1.0, y=w / L, z=w / L),
-                   camera=dict(eye=dict(x=-0.02, y=-0.60 if full else -0.42, z=0.30 if full else 0.22),
+                   camera=dict(eye=dict(x=-0.02, y=-0.68 if full else -0.46, z=0.32 if full else 0.24),
                                center=dict(x=-0.02, y=0.0, z=0.02),
                                up=dict(x=0, y=0, z=1), projection=dict(type="perspective"))),
         updatemenus=[dict(type="buttons", direction="left", showactive=False, x=0.0, y=0.0, xanchor="left",
@@ -610,6 +624,7 @@ def build_scene(res, n_frames=N_FRAMES, height=900):
                       steps=[dict(label=readout(k), method="animate",
                                   args=[[str(k)], dict(mode="immediate", frame=dict(duration=0, redraw=True),
                                                        transition=dict(duration=0))]) for k in idx])])
+    fig.layout.meta = {"live": live_values}       # per-frame HTML labels for player_html
     return fig
 
 
@@ -659,3 +674,152 @@ def _turn(tr):
     x0, y0, z0 = tr.x, tr.y, tr.z
     tr.x, tr.y, tr.z = _neg(z0), _neg(x0), (y0 if isinstance(y0, np.ndarray) else list(y0))
     return tr
+
+
+# ==========================================================================================
+# Player: the figure plus playback controls that live OUTSIDE the plot
+# ==========================================================================================
+PLOTLY_CDN = "https://cdn.jsdelivr.net/npm/plotly.js-dist-min@{v}/plotly.min.js"
+
+
+def player_html(fig):
+    """
+    The animated scene as a self-contained HTML page with its own Play / Resume / Pause buttons, time slider and
+    readout. 3-D animation redraws the whole figure every frame; Plotly's in-figure buttons are redrawn too, which
+    makes them flicker and lose clicks. These controls are ordinary page elements that the animation never touches,
+    and frames are stepped one at a time (the next starts only after the previous has drawn), so Pause always lands.
+    """
+    import json
+    import plotly.offline as po
+
+    f = go.Figure(fig)
+    steps = f.layout.sliders[0].steps if f.layout.sliders else []
+    names = [s.args[0][0] for s in steps]
+    labels = [s.label for s in steps]
+    start = f.layout.sliders[0].active if f.layout.sliders else 0
+    meta = f.layout.meta if isinstance(f.layout.meta, dict) else {}
+    live = [meta.get("live", {}).get(n, ["", ""]) for n in names]
+    live_idx = next((i for i, t in enumerate(f.data) if t.name == "live"), -1)
+    # anchor points (plain numbers: in the page the trace arrays are base64-encoded and not directly indexable)
+    anchors = ([[float(f.data[live_idx].x[n]), float(f.data[live_idx].y[n]), float(f.data[live_idx].z[n])]
+                for n in range(2)] if live_idx >= 0 else [])
+    f.layout.meta = None
+    f.layout.updatemenus = None          # remove the in-figure controls (an empty list would be ignored)
+    f.layout.sliders = None
+    f.update_layout(margin=dict(l=0, r=0, t=40, b=10))
+    plot_h = int((f.layout.height or 900) - 130)
+    f.update_layout(height=plot_h)
+    # auto_play=False: to_html would otherwise start Plotly's own animation loop on load, racing this player
+    # (out of sync labels, an animation Pause cannot stop, extra load on the main thread)
+    body = f.to_html(full_html=False, include_plotlyjs=False, div_id="scene", auto_play=False,
+                     config={"displaylogo": False, "responsive": True})
+    cdn = PLOTLY_CDN.format(v=po.get_plotlyjs_version())
+    return f"""<!doctype html><html><head><meta charset="utf-8">
+<script src="{cdn}"></script>
+<style>
+  html, body {{ margin: 0; background: #0b1220; color: #e2e8f0;
+               font-family: {FONT}; }}
+  #bar {{ padding: 6px 14px 12px; }}
+  #readout {{ font-size: 16px; min-height: 24px; margin: 2px 0 8px; letter-spacing: .01em; }}
+  #slider {{ width: 100%; accent-color: #38bdf8; height: 18px; margin: 0 0 10px; cursor: pointer; }}
+  .btn {{ font: 600 15px {FONT}; color: #f1f5f9; background: #1e293b; border: 1.5px solid #38bdf8;
+          border-radius: 10px; padding: 8px 18px; margin-right: 8px; cursor: pointer; user-select: none; }}
+  .btn:hover {{ background: #273449; }}
+  .btn.primary {{ background: #0284c7; border-color: #0284c7; }}
+  .btn.primary:hover {{ background: #0369a1; }}
+  .btn.on {{ box-shadow: 0 0 0 2px #38bdf8 inset; }}
+  #state {{ font-size: 14px; color: #94a3b8; margin-left: 6px; }}
+  #offline {{ display: none; padding: 40px; font-size: 16px; }}
+  .live {{ position: absolute; pointer-events: none; font: 18px {FONT}; color: #f8fafc; line-height: 1.25;
+           text-shadow: 0 1px 3px #0b1220, 0 0 6px #0b1220; white-space: nowrap; }}
+  .live b {{ font-weight: 700; }}
+</style></head><body>
+{body}
+<div id="offline">The 3-D view needs an internet connection the first time (it loads Plotly from a CDN).</div>
+<div id="bar">
+  <div id="readout"></div>
+  <input id="slider" type="range" min="0" max="{max(len(names) - 1, 0)}" value="{start}" step="1">
+  <button class="btn primary" id="play">&#9654;&nbsp; Play from start</button>
+  <button class="btn" id="resume">&#9205;&nbsp; Resume</button>
+  <button class="btn" id="pause">&#10074;&#10074;&nbsp; Pause</button>
+  <span id="state">paused</span>
+</div>
+<script>
+(function () {{
+  const NAMES = {json.dumps(names)}, LABELS = {json.dumps(labels)}, FRAME_MS = {FRAME_MS};
+  const LIVE = {json.dumps(live)}, ANCHORS = {json.dumps(anchors)};
+  const gd = document.getElementById("scene"), slider = document.getElementById("slider");
+  const readout = document.getElementById("readout"), state = document.getElementById("state");
+  let i = {int(start)}, playing = false, timer = null, run = 0;   // run: id of the current play loop
+  if (typeof Plotly === "undefined") {{ document.getElementById("offline").style.display = "block"; return; }}
+  // ---- live values: HTML labels projected onto 3-D anchor points (cheap; 3-D text is re-triangulated on change)
+  const labels = [0, 1].map(() => {{ const d = document.createElement("div"); d.className = "live";
+                                     document.body.appendChild(d); return d; }});
+  function sceneObj() {{ return gd._fullLayout && gd._fullLayout.scene && gd._fullLayout.scene._scene; }}
+  function project(p, M) {{                         // column-major 4x4 matrix times point
+    return [0, 1, 2, 3].map(r => M[r] * p[0] + M[4 + r] * p[1] + M[8 + r] * p[2] + M[12 + r] * p[3]);
+  }}
+  function placeLabels() {{
+    const sc = sceneObj();
+    if (!sc || !sc.glplot || ANCHORS.length < 2) return;
+    const cp = sc.glplot.cameraParams, ds = sc.dataScale || [1, 1, 1];
+    const r = sc.glplot.canvas.getBoundingClientRect();
+    const texts = LIVE[i] || ["", ""];
+    for (let n = 0; n < 2; n++) {{
+      let p = [ANCHORS[n][0] * ds[0], ANCHORS[n][1] * ds[1], ANCHORS[n][2] * ds[2], 1];
+      p = project(project(project(p, cp.model), cp.view), cp.projection);
+      const el = labels[n];
+      if (p[3] <= 0) {{ el.style.display = "none"; continue; }}
+      el.style.display = "block"; el.innerHTML = texts[n];
+      const sx = r.left + window.scrollX + (p[0] / p[3] + 1) / 2 * r.width;
+      const sy = r.top + window.scrollY + (1 - p[1] / p[3]) / 2 * r.height;
+      el.style.left = sx + "px"; el.style.top = (sy + 4) + "px";
+      el.style.transform = n === 0 ? "translateX(-50%)" : "none";   // chamber centred; exit label to the right
+    }}
+  }}
+  // ---- keep the user's rotation: copy the live camera into the figure before each frame is drawn
+  function keepCamera() {{
+    const sc = sceneObj();
+    if (sc && sc.getCamera) gd.layout.scene.camera = sc.getCamera();
+  }}
+  function show(j) {{
+    i = Math.max(0, Math.min(NAMES.length - 1, j));
+    slider.value = i; readout.innerHTML = LABELS[i] || "";
+    keepCamera();
+    return Plotly.animate(gd, [NAMES[i]], {{mode: "immediate", frame: {{duration: 0, redraw: true}},
+                                           transition: {{duration: 0}}}}).then(placeLabels);
+  }}
+  function setState() {{
+    state.textContent = playing ? "playing" : "paused";
+    document.getElementById("pause").classList.toggle("on", !playing);
+  }}
+  // every Pause / Play starts a new run id; a frame that finishes drawing after the run changed (a quick
+  // Pause -> Resume) must not schedule another step, or two loops would advance the animation at once
+  function stop() {{ playing = false; run++; clearTimeout(timer); setState(); }}
+  function step(r) {{
+    if (!playing || r !== run) return;
+    if (i >= NAMES.length - 1) {{ stop(); return; }}
+    show(i + 1).then(() => {{ if (playing && r === run) timer = setTimeout(() => step(r), FRAME_MS); }});
+  }}
+  function play(fromStart) {{
+    stop(); playing = true; setState();
+    const r = run, restart = fromStart || i >= NAMES.length - 1;   // Resume at the last frame starts over
+    (restart ? show(0) : Promise.resolve()).then(() => {{
+      if (playing && r === run) timer = setTimeout(() => step(r), FRAME_MS);
+    }});
+  }}
+  document.getElementById("play").onclick = () => play(true);
+  document.getElementById("resume").onclick = () => play(false);
+  document.getElementById("pause").onclick = stop;
+  slider.oninput = (e) => {{ stop(); show(+e.target.value); }};
+  window.playerIndex = () => i;                     // used by the automated UI tests
+  window.playerCamera = () => {{ const sc = sceneObj(); return sc && sc.getCamera ? sc.getCamera() : null; }};
+  readout.innerHTML = LABELS[i] || ""; setState();
+  gd.on && gd.on("plotly_relayouting", placeLabels); // follow the labels while the user rotates or zooms
+  gd.on && gd.on("plotly_relayout", placeLabels);
+  window.addEventListener("resize", placeLabels);
+  (function waitForScene(n) {{                       // first placement once the WebGL scene exists
+    if (sceneObj() && sceneObj().glplot) placeLabels(); else if (n < 100) setTimeout(() => waitForScene(n + 1), 100);
+  }})(0);
+}})();
+</script></body></html>"""

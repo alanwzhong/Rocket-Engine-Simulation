@@ -134,8 +134,8 @@ def _eval_startup(res):
     L_star = c.chamber_volume / c.nozzle.At
     LIMIT = 0.005
     objs = [
-        _le("Rise time to 90% of steady p_c", 1000 * t_rise, 1000 * LIMIT, "ms", "{:.2f}"),
-        _ge("Characteristic length L* = Vc/At", L_star, 1.0, "m", "{:.2f}"),
+        _le("Rise time to 90% of steady chamber pressure", 1000 * t_rise, 1000 * LIMIT, "ms", "{:.2f}"),
+        _ge("Characteristic length L* = Vc / At", L_star, 1.0, "m", "{:.2f}"),
         _ge("Steady chamber pressure", p_ss / 1e5, 20.0, "bar"),
         _le("Steady chamber pressure ", p_ss / 1e5, 60.0, "bar"),
     ]
@@ -196,7 +196,8 @@ def _eval_cooling(res):
     return _finish(objs, 100 * min(1.0, REF / spec),
                    f"Reference {REF:.1f} kW/kN ÷ your pump power per unit thrust {spec:.2f} kW/kN (capped at 100)",
                    ["Thrust ≈ Cf·p_c·A_t: raise pump pressures, or enlarge the throat (which also lowers heat flux).",
-                    "Wall too hot? Narrower channels raise coolant velocity and h_c — at the cost of Δp ∝ v². "
+                    "Wall too hot? Narrower channels raise coolant velocity and $h_c$, "
+                    "at the cost of $\\Delta p \\propto v^2$. "
                     "More channels slow the coolant (more flow area) but add rib fin area: there is an optimum count.",
                     "A thinner wall conducts better. Taller channels add fin area."])
 
@@ -263,7 +264,8 @@ def _eval_expander(res):
                     "but methane must stay under 500 K.",
                     "More fuel flow (higher fuel pump pressure) cools the wall and the fuel, but the pumps then need "
                     "more power. What else sets how much power the turbine extracts?",
-                    "Turbine power = η_t · ṁ · c_p · T_in · [1 − PR^(−(γ−1)/γ)]."])
+                    "Turbine power: "
+                    "$\\dot W_t = \\eta_t\\,\\dot m\\,c_p T_{in}\\left[1 - PR^{-(\\gamma-1)/\\gamma}\\right]$."])
 
 
 KEROSENE_THRUST, KEROSENE_ISP = 18.5, 266.5
@@ -347,7 +349,7 @@ MISSIONS = {
                 "T_feed": GASES[RP1_PRODUCTS].T_typical, "valve_open_time": 0.01, "valve_close_time": 0.12, "t_end": 0.15},
         evaluate=_eval_startup,
         hints=["Chamber volume is a transient storage term.",
-               "Filling time τ = m/ṁ = L*/(Γ·√(R·T0)): it depends on L*, not on p_c "
+               "Filling time $\\tau = m/\\dot m = L^*/(\\Gamma\\sqrt{R T_0})$: it depends on $L^*$, not on $p_c$ "
                "(an adiabatic chamber fills about γ times faster than this)."],
         solution={"chamber_volume": 0.003},
         goals=["Reach 90% of steady chamber pressure within 5 ms", "L* = Vc/At ≥ 1.0 m",

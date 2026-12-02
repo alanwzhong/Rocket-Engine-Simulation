@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import html
 import json
-from dataclasses import replace
+from dataclasses import fields, is_dataclass, replace
 from datetime import datetime
 from functools import partial
 
@@ -16,6 +16,7 @@ import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
+import streamlit.components.v1 as components
 
 from core.gas import GASES, RP1_PRODUCTS
 from core.nozzle import NozzleGeometry, nozzle_profile, solve_nozzle
@@ -43,6 +44,38 @@ ss.setdefault("saved_runs", [])   # list of (label, result)
 ss.setdefault("last_basic", None)
 ss.setdefault("last_full", None)
 ss.setdefault("last_mission", None)
+
+# Free Play controls keep their values while the student visits other pages (Streamlit drops the state of widgets
+# that are not drawn). Restoring a value through session state is intended here, so the duplication warning is off.
+PERSIST = ("fp_", "fe_")
+try:
+    from streamlit import config as _st_config
+    _st_config.set_option("global.disableWidgetStateDuplicationWarning", True)
+except Exception:
+    pass
+
+
+def wkey(prefix, name):
+    """Widget key for a control panel; Free Play keys are remembered so the settings survive navigation."""
+    key = prefix + name
+    if prefix in PERSIST:
+        ss.setdefault("_ctl_keys", set()).add(key)
+    return key
+
+
+def restore_lab_settings():
+    """Put back Free Play control values that Streamlit dropped while another page was open."""
+    for key, value in ss.get("_ctl_vals", {}).items():
+        if key not in ss:
+            ss[key] = value
+
+
+def keep_lab_settings():
+    """Remember the current value of every Free Play control (run at the end of each script run)."""
+    vals = ss.setdefault("_ctl_vals", {})
+    for key in ss.get("_ctl_keys", ()):
+        if key in ss:
+            vals[key] = ss[key]
 
 # st.fragment (Streamlit >= 1.37) lets the "inspect an instant" slider rerun without rebuilding the 3-D scene
 fragment = getattr(st, "fragment", lambda f: f)
@@ -258,37 +291,39 @@ def basic_controls(prefix: str, locked: dict | None = None, collapsed=False) -> 
 
     a, b, c3 = t_gas.columns(3)
     gas_names = list(GASES)
-    gname = a.selectbox("Working gas", gas_names, key=prefix + "gas",
+    gname = a.selectbox("Working gas", gas_names, key=wkey(prefix, "gas"),
                         index=gas_names.index(locked.get("gas", RP1_PRODUCTS)), disabled=L("gas"))
     gas = GASES[gname]
-    feed_mode = a.radio("Feed system", ["pump", "blowdown"], key=prefix + "feed",
+    feed_mode = a.radio("Feed system", ["pump", "blowdown"], key=wkey(prefix, "feed"),
                         index=["pump", "blowdown"].index(locked.get("feed_mode", "pump")), disabled=L("feed_mode"),
                         format_func=lambda m: "Pump-fed (hot fire)" if m == "pump" else "Blowdown tank (cold gas)")
     cfg = dict(gas=gas, feed_mode=feed_mode)
     if feed_mode == "pump":
-        cfg["mdot_feed"] = b.slider("Propellant mass flow ṁ (kg/s)", 0.1, 50.0, 5.0, 0.1, key=prefix + "mdot")
+        cfg["mdot_feed"] = b.slider("Propellant mass flow ṁ (kg/s)", 0.1, 50.0, 5.0, 0.1, key=wkey(prefix, "mdot"))
         cfg["T_feed"] = b.slider("Flame / inflow temperature (K)", 250.0, 4000.0,
-                                 float(locked.get("T_feed", gas.T_typical)), 10.0, key=prefix + "Tf",
+                                 float(locked.get("T_feed", gas.T_typical)), 10.0, key=wkey(prefix, "Tf"),
                                  disabled=L("T_feed"))
     else:
-        cfg["tank_p_init"] = b.slider("Tank starting pressure (bar)", 10.0, 400.0, 200.0, 5.0, key=prefix + "pt") * 1e5
-        cfg["tank_volume"] = b.slider("Tank volume (L)", 1.0, 200.0, 50.0, 1.0, key=prefix + "Vt") / 1000
+        cfg["tank_p_init"] = b.slider("Tank starting pressure (bar)", 10.0, 400.0, 200.0, 5.0,
+                                      key=wkey(prefix, "pt")) * 1e5
+        cfg["tank_volume"] = b.slider("Tank volume (L)", 1.0, 200.0, 50.0, 1.0, key=wkey(prefix, "Vt")) / 1000
         cfg["tank_T_init"] = c3.slider("Tank temperature (K)", 200.0, 600.0,
-                                       float(locked.get("tank_T_init", 300.0)), 5.0, key=prefix + "Tt",
+                                       float(locked.get("tank_T_init", 300.0)), 5.0, key=wkey(prefix, "Tt"),
                                        disabled=L("tank_T_init"))
-        cfg["valve_area"] = c3.slider("Valve flow area (mm²)", 1.0, 500.0, 30.0, 1.0, key=prefix + "Av") * 1e-6
+        cfg["valve_area"] = c3.slider("Valve flow area (mm²)", 1.0, 500.0, 30.0, 1.0, key=wkey(prefix, "Av")) * 1e-6
         cfg["T_feed"] = cfg["tank_T_init"]
-    cfg["throttle"] = c3.slider("Throttle / valve opening", 0.0, 1.0, 1.0, 0.05, key=prefix + "thr")
+    cfg["throttle"] = c3.slider("Throttle / valve opening", 0.0, 1.0, 1.0, 0.05, key=wkey(prefix, "thr"))
     a.caption(f"γ = {gas.gamma:.3f} · molar mass {gas.molar_mass:.1f} kg/kmol")
 
     a, b = t_ch.columns(2)
-    cfg["chamber_volume"] = a.slider("Chamber volume (L)", 0.05, 50.0, 10.0, 0.05, key=prefix + "Vc") / 1000
-    cfg["hA_wall"] = b.slider("Wall heat loss hA (W/K)", 0.0, 2000.0, 0.0, 10.0, key=prefix + "hA",
+    cfg["chamber_volume"] = a.slider("Chamber volume (L)", 0.05, 50.0, 10.0, 0.05, key=wkey(prefix, "Vc")) / 1000
+    cfg["hA_wall"] = b.slider("Wall heat loss hA (W/K)", 0.0, 2000.0, 0.0, 10.0, key=wkey(prefix, "hA"),
                               help="0 = adiabatic chamber. Larger values leak heat out through the wall.")
 
     a, b = t_noz.columns(2)
-    dt = a.slider("Throat diameter (mm)", 2.0, 200.0, 60.0 if feed_mode == "pump" else 8.0, 0.5, key=prefix + "dt")
-    eps = a.slider("Expansion ratio Ae/At", 1.0, 200.0, 8.0 if feed_mode == "pump" else 20.0, 0.5, key=prefix + "eps")
+    dt = a.slider("Throat diameter (mm)", 2.0, 200.0, 60.0 if feed_mode == "pump" else 8.0, 0.5, key=wkey(prefix, "dt"))
+    eps = a.slider("Expansion ratio Ae/At", 1.0, 200.0, 8.0 if feed_mode == "pump" else 20.0, 0.5,
+                   key=wkey(prefix, "eps"))
     geom = divergence_controls(b, prefix, dt / 1000, eps)
     a.caption(f"Exit diameter = {geom.exit_diameter*1000:.1f} mm")
 
@@ -300,19 +335,26 @@ def basic_controls(prefix: str, locked: dict | None = None, collapsed=False) -> 
     if feed_mode == "pump" and cfg.throttle > 0:
         p_ss = steady_chamber_pressure(cfg)
         s = solve_nozzle(p_ss, cfg.T_feed, pa, gas, geom)
-        st.caption("**Live preview** · steady state for the current settings (updates as you move sliders)")
-        _metric_row([("Chamber pressure", f"{p_ss/1e5:.1f} bar", None, "off"),
-                     ("Thrust", f"{s.thrust/1e3:.2f} kN", None, "off"),
-                     ("Isp", f"{s.isp:.1f} s", None, "off"),
+        if cfg.hA_wall > 0:
+            st.caption(f"**Adiabatic estimate** · steady state for the current settings, *excluding* the wall heat "
+                       f"loss (hA = {cfg.hA_wall:.0f} W/K). The full simulation includes it, so its chamber "
+                       "pressure, thrust and Isp come out lower than these numbers.")
+            tag = " (adiabatic est.)"
+        else:
+            st.caption("**Live preview** · steady state for the current settings (updates as you move sliders)")
+            tag = ""
+        _metric_row([("Chamber pressure" + tag, f"{p_ss/1e5:.1f} bar", None, "off"),
+                     ("Thrust" + tag, f"{s.thrust/1e3:.2f} kN", None, "off"),
+                     ("Isp" + tag, f"{s.isp:.1f} s", None, "off"),
                      ("Nozzle", s.regime.split(" (")[0], None, "off")])
     return cfg
 
 
 def divergence_controls(c, prefix, throat_diameter, eps, **geom_kw):
     """Conical-nozzle half-angle and divergence loss; returns the NozzleGeometry."""
-    half = c.slider("Nozzle cone half-angle α (deg)", 8.0, 30.0, 15.0, 0.5, key=prefix + "half",
+    half = c.slider("Nozzle cone half-angle α (deg)", 8.0, 30.0, 15.0, 0.5, key=wkey(prefix, "half"),
                     help="Smaller angles waste less momentum sideways but make a longer, heavier nozzle.")
-    loss = c.checkbox("Include divergence loss λ = (1 + cos α)/2", True, key=prefix + "divl",
+    loss = c.checkbox("Include divergence loss λ = (1 + cos α)/2", True, key=wkey(prefix, "divl"),
                       help="Untick to see the ideal, perfectly axial exit flow.")
     geom = NozzleGeometry(throat_diameter, eps, half_angle_div_deg=half, divergence_loss=loss, **geom_kw)
     c.caption(f"λ = {geom.divergence_factor:.4f}: {100*(1-geom.divergence_factor):.2f}% of the jet momentum leaves "
@@ -327,15 +369,15 @@ def environment_controls(c, prefix, locked, default_burn):
         climb = tuple(locked["climb"])
         pa = atm_pressure(climb[0])
         a.text_input("Ambient", f"climb {climb[0]/1000:.0f} → {climb[1]/1000:.0f} km (locked)", disabled=True,
-                     key=prefix + "pa_l")
+                     key=wkey(prefix, "pa_l"))
     elif "ambient_pressure" in locked:
         pa = locked["ambient_pressure"]
-        a.text_input("Ambient pressure", f"{pa/1e5:.3f} bar (locked)", disabled=True, key=prefix + "pa_l")
+        a.text_input("Ambient pressure", f"{pa/1e5:.3f} bar (locked)", disabled=True, key=wkey(prefix, "pa_l"))
     else:
-        choice = a.selectbox("Where is the engine?", list(AMBIENT_PRESETS) + [CLIMB], key=prefix + "pa")
+        choice = a.selectbox("Where is the engine?", list(AMBIENT_PRESETS) + [CLIMB], key=wkey(prefix, "pa"))
         if choice == CLIMB:
             h0, h1 = a.slider("Altitude at ignition → at shutdown (km)", 0.0, 80.0, (0.0, 25.0), 0.5,
-                              key=prefix + "alt_range")
+                              key=wkey(prefix, "alt_range"))
             climb = (1000 * h0, 1000 * h1)
             pa = atm_pressure(climb[0])
             a.caption(f"Outside pressure {atm_pressure(climb[0])/1e5:.3f} → {atm_pressure(climb[1])/1e5:.4f} bar. "
@@ -346,7 +388,7 @@ def environment_controls(c, prefix, locked, default_burn):
         t_open, t_close, t_end = locked["valve_open_time"], locked["valve_close_time"], locked["t_end"]
         b.caption(f":material/lock: Burn schedule: valves open {t_open}–{t_close} s, simulated to {t_end} s")
     else:
-        burn = b.slider("Burn duration (s)", 0.2, 20.0, default_burn, 0.1, key=prefix + "tb")
+        burn = b.slider("Burn duration (s)", 0.2, 20.0, default_burn, 0.1, key=wkey(prefix, "tb"))
         t_open, t_close, t_end = 0.05, 0.05 + burn, 0.05 + burn * 1.25 + 0.2
     return pa, climb, t_open, t_close, t_end
 
@@ -363,78 +405,78 @@ def full_controls(prefix: str, locked: dict | None = None, collapsed=False, prev
     # ---- propellant & pumps
     a, b, c3 = t_prop.columns(3)
     names = list(PROPELLANTS)
-    pname = a.selectbox("Propellant combination", names, key=prefix + "prop",
+    pname = a.selectbox("Propellant combination", names, key=wkey(prefix, "prop"),
                         index=names.index(locked.get("propellant", "LOX / Methane")), disabled=L("propellant"))
     prop = PROPELLANTS[pname]
-    eta_p = a.slider("Pump efficiency", 0.3, 0.9, 0.65, 0.05, key=prefix + "etap")
+    eta_p = a.slider("Pump efficiency", 0.3, 0.9, 0.65, 0.05, key=wkey(prefix, "etap"))
     p_f = b.slider("Fuel pump pressure (bar)", 10.0, 250.0, float(locked.get("p_fuel_supply", 70e5)) / 1e5,
-                   1.0, key=prefix + "pf", disabled=L("p_fuel_supply")) * 1e5
+                   1.0, key=wkey(prefix, "pf"), disabled=L("p_fuel_supply")) * 1e5
     p_o = b.slider("LOX pump pressure (bar)", 10.0, 250.0, float(locked.get("p_ox_supply", 60e5)) / 1e5,
-                   1.0, key=prefix + "po", disabled=L("p_ox_supply")) * 1e5
-    mft = c3.slider("Fuel loaded (kg)", 1.0, 200.0, 20.0, 1.0, key=prefix + "mft")
-    mot = c3.slider("LOX loaded (kg)", 1.0, 400.0, 50.0, 1.0, key=prefix + "mot")
+                   1.0, key=wkey(prefix, "po"), disabled=L("p_ox_supply")) * 1e5
+    mft = c3.slider("Fuel loaded (kg)", 1.0, 200.0, 20.0, 1.0, key=wkey(prefix, "mft"))
+    mot = c3.slider("LOX loaded (kg)", 1.0, 400.0, 50.0, 1.0, key=wkey(prefix, "mot"))
 
     # ---- valves (+ mid-burn event; its timing is resolved after the burn schedule is known)
     a, b, c3 = t_valve.columns(3)
-    fv = a.slider("Fuel mixing valve (%)", 0, 100, 100, 1, key=prefix + "fv") / 100
-    ov = b.slider("LOX mixing valve (%)", 0, 100, 100, 1, key=prefix + "ov") / 100
-    thr_on = c3.checkbox("Throttle both valves mid-burn", key=prefix + "thr_on", disabled=L("throttle_time"),
+    fv = a.slider("Fuel mixing valve (%)", 0, 100, 100, 1, key=wkey(prefix, "fv")) / 100
+    ov = b.slider("LOX mixing valve (%)", 0, 100, 100, 1, key=wkey(prefix, "ov")) / 100
+    thr_on = c3.checkbox("Throttle both valves mid-burn", key=wkey(prefix, "thr_on"), disabled=L("throttle_time"),
                          help="Operate the engine during the run: at the chosen moment both valves close part-way, "
                               "and the chamber goes through a second transient.")
     frac, lvl = 0.5, 1.0
     if thr_on:
-        frac = c3.slider("When (% of the burn)", 20, 80, 50, 5, key=prefix + "thr_t") / 100
-        lvl = c3.slider("New opening (% of set opening)", 20, 95, 60, 5, key=prefix + "thr_l") / 100
+        frac = c3.slider("When (% of the burn)", 20, 80, 50, 5, key=wkey(prefix, "thr_t")) / 100
+        lvl = c3.slider("New opening (% of set opening)", 20, 95, 60, 5, key=wkey(prefix, "thr_l")) / 100
     a.caption("Valves set the mixture ratio O/F and the total flow (throttle).")
 
     # ---- chamber & nozzle
     a, b, c3 = t_cham.columns(3)
     dt = a.slider("Throat diameter (mm)", 20.0, 150.0, float(locked.get("throat_diameter", 0.062)) * 1000, 1.0,
-                  key=prefix + "dt")
-    lstar = a.slider("Chamber length L* = V/At (m)", 0.4, 3.0, 1.1, 0.05, key=prefix + "ls",
+                  key=wkey(prefix, "dt"))
+    lstar = a.slider("Chamber length L* = V/At (m)", 0.4, 3.0, 1.1, 0.05, key=wkey(prefix, "ls"),
                      help="Longer = more time for the propellant to burn, slower start-up, more wall to cool.")
-    cr = b.slider("Contraction ratio Ac/At", 2.0, 8.0, 4.0, 0.5, key=prefix + "cr")
-    eps = b.slider("Expansion ratio Ae/At", 1.5, 100.0, 6.0, 0.5, key=prefix + "eps")
+    cr = b.slider("Contraction ratio Ac/At", 2.0, 8.0, 4.0, 0.5, key=wkey(prefix, "cr"))
+    eps = b.slider("Expansion ratio Ae/At", 1.5, 100.0, 6.0, 0.5, key=wkey(prefix, "eps"))
     geom = divergence_controls(c3, prefix, dt / 1000, eps, contraction_ratio=cr)
 
     # ---- cooling
     a, b, c3 = t_cool.columns(3)
     modes = ["regen", "none"]
-    cooling = a.radio("Cooling", modes, key=prefix + "cool", index=modes.index(locked.get("cooling", "regen")),
+    cooling = a.radio("Cooling", modes, key=wkey(prefix, "cool"), index=modes.index(locked.get("cooling", "regen")),
                       disabled=L("cooling"),
                       format_func=lambda m: "Regenerative (fuel in wall channels)" if m == "regen" else "None (bare wall)")
     mats = list(WALL_MATERIALS)
-    mat = a.selectbox("Wall material", mats, key=prefix + "mat", index=mats.index(locked.get("material", mats[0])),
+    mat = a.selectbox("Wall material", mats, key=wkey(prefix, "mat"), index=mats.index(locked.get("material", mats[0])),
                       disabled=L("material"))
     a.caption(f"k = {WALL_MATERIALS[mat][0]:.0f} W/m·K, limit {WALL_MATERIALS[mat][1]:.0f} K")
     off = cooling == "none"
-    tw = b.slider("Wall thickness (mm)", 0.3, 5.0, 1.0, 0.1, key=prefix + "tw", disabled=off)
-    nch = b.slider("Number of channels", 20, 300, 100, 5, key=prefix + "nch", disabled=off)
-    wch = c3.slider("Channel width (mm)", 0.5, 4.0, 1.2, 0.1, key=prefix + "wch", disabled=off)
-    hch = c3.slider("Channel height (mm)", 0.5, 8.0, 2.5, 0.1, key=prefix + "hch", disabled=off)
+    tw = b.slider("Wall thickness (mm)", 0.3, 5.0, 1.0, 0.1, key=wkey(prefix, "tw"), disabled=off)
+    nch = b.slider("Number of channels", 20, 300, 100, 5, key=wkey(prefix, "nch"), disabled=off)
+    wch = c3.slider("Channel width (mm)", 0.5, 4.0, 1.2, 0.1, key=wkey(prefix, "wch"), disabled=off)
+    hch = c3.slider("Channel height (mm)", 0.5, 8.0, 2.5, 0.1, key=wkey(prefix, "hch"), disabled=off)
     jacket = CoolingJacket(nch, wch / 1000, hch / 1000, tw / 1000, mat)
-    film = b.slider("Film cooling: % of fuel sprayed on the wall", 0, 25, 0, 1, key=prefix + "film",
+    film = b.slider("Film cooling: % of fuel sprayed on the wall", 0, 25, 0, 1, key=wkey(prefix, "film"),
                     help="Film fuel shields the wall but does not burn, so it costs some Isp.") / 100
 
     # ---- turbopump
     a, b, c3 = t_turbo.columns(3)
     cycles = list(CYCLES)
-    cycle = a.selectbox("What drives the pumps?", cycles, key=prefix + "cyc", format_func=CYCLES.get,
+    cycle = a.selectbox("What drives the pumps?", cycles, key=wkey(prefix, "cyc"), format_func=CYCLES.get,
                         index=cycles.index(locked.get("cycle", "none")), disabled=L("cycle"),
                         help="None: the pump pressures are simply imposed. Gas generator: burn a little extra "
                              "propellant to spin the turbine, then dump it. Expander: fuel heated in the cooling "
                              "jacket spins the turbine on its way to the injector.")
     eta_t, pr, t_in, eta_m = 0.6, 20.0, 900.0, 0.95
     if cycle != "none":
-        eta_t = b.slider("Turbine efficiency", 0.3, 0.85, 0.6, 0.05, key=prefix + "etat")
-        eta_m = b.slider("Mechanical efficiency (bearings, gears)", 0.8, 1.0, 0.95, 0.01, key=prefix + "etam",
+        eta_t = b.slider("Turbine efficiency", 0.3, 0.85, 0.6, 0.05, key=wkey(prefix, "etat"))
+        eta_m = b.slider("Mechanical efficiency (bearings, gears)", 0.8, 1.0, 0.95, 0.01, key=wkey(prefix, "etam"),
                          help="Share of the turbine's power that reaches the pumps: η_m·W_turbine = W_pumps.")
         if cycle == "gas_generator":
-            pr = c3.slider("Turbine pressure ratio", 2.0, 40.0, 20.0, 0.5, key=prefix + "prgg")
-            t_in = c3.slider("Turbine inlet temperature (K)", 600.0, 1200.0, 900.0, 10.0, key=prefix + "tin",
+            pr = c3.slider("Turbine pressure ratio", 2.0, 40.0, 20.0, 0.5, key=wkey(prefix, "prgg"))
+            t_in = c3.slider("Turbine inlet temperature (K)", 600.0, 1200.0, 900.0, 10.0, key=wkey(prefix, "tin"),
                              help="Set by the gas-generator mixture; limited by uncooled turbine blades.")
         else:
-            pr = c3.slider("Turbine pressure ratio", 1.05, 3.0, 1.4, 0.05, key=prefix + "prex",
+            pr = c3.slider("Turbine pressure ratio", 1.05, 3.0, 1.4, 0.05, key=wkey(prefix, "prex"),
                            help="The turbine sits in the fuel line: the fuel pump must supply this ratio times the "
                                 "injector inlet pressure.")
     else:
@@ -443,11 +485,11 @@ def full_controls(prefix: str, locked: dict | None = None, collapsed=False, prev
 
     # ---- advanced
     a, b, c3 = t_adv.columns(3)
-    inj_f = a.slider("Injector fuel orifices Cd·A (mm²)", 5.0, 400.0, 55.0, 1.0, key=prefix + "injf") * 1e-6
-    inj_o = a.slider("Injector LOX orifices Cd·A (mm²)", 5.0, 400.0, 90.0, 1.0, key=prefix + "injo") * 1e-6
-    vf = b.slider("Fuel valve Cd·A fully open (mm²)", 5.0, 400.0, 60.0, 1.0, key=prefix + "vf") * 1e-6
-    vo = b.slider("LOX valve Cd·A fully open (mm²)", 5.0, 400.0, 120.0, 1.0, key=prefix + "vo") * 1e-6
-    ramp = c3.slider("Valve stroke time (ms)", 5, 300, 50, 5, key=prefix + "ramp") / 1000
+    inj_f = a.slider("Injector fuel orifices Cd·A (mm²)", 5.0, 400.0, 55.0, 1.0, key=wkey(prefix, "injf")) * 1e-6
+    inj_o = a.slider("Injector LOX orifices Cd·A (mm²)", 5.0, 400.0, 90.0, 1.0, key=wkey(prefix, "injo")) * 1e-6
+    vf = b.slider("Fuel valve Cd·A fully open (mm²)", 5.0, 400.0, 60.0, 1.0, key=wkey(prefix, "vf")) * 1e-6
+    vo = b.slider("LOX valve Cd·A fully open (mm²)", 5.0, 400.0, 120.0, 1.0, key=wkey(prefix, "vo")) * 1e-6
+    ramp = c3.slider("Valve stroke time (ms)", 5, 300, 50, 5, key=wkey(prefix, "ramp")) / 1000
 
     # ---- flight & timing
     pa, climb, t_open, t_close, t_end = environment_controls(t_env, prefix, locked, 2.0)
@@ -509,8 +551,11 @@ def scene(res, key):
     """3-D animated view. Cached per result so widget interaction does not rebuild it."""
     cache = ss.setdefault("_scene_cache", {})
     if cache.get(key, (None, None))[0] is not res:
-        cache[key] = (res, scene3d.build_scene(res))
-    st.plotly_chart(cache[key][1], theme=None, key=key + "_scene3d")
+        fig = scene3d.build_scene(res)
+        cache[key] = (res, scene3d.player_html(fig), int(fig.layout.height))
+    _, html, height = cache[key]
+    # the player keeps Play / Resume / Pause outside the figure, so animation redraws never swallow a click
+    components.html(html, height=height + 6, scrolling=False)
     st.caption("▶ Play from start runs the whole burn (start-up and shutdown in slow motion); drag the slider to scrub. "
                "Hover the numbered stations ①–④ and the blue dots for live values: the cards and gauges follow the "
                "playback. Drag to rotate, scroll to zoom. Moving dots show where propellant and gas are flowing. "
@@ -826,6 +871,55 @@ def page_menu():
                     "and the benchmark evidence on **Validation & Benchmarks**.")
 
 
+def _flat_settings(obj, prefix=""):
+    """Every setting of a run config as {"nozzle.throat_diameter": value, ...} (named presets by their name)."""
+    out = {}
+    for f in fields(obj):
+        v = getattr(obj, f.name)
+        if is_dataclass(v) and hasattr(v, "name"):
+            out[prefix + f.name] = v.name
+        elif is_dataclass(v):
+            out.update(_flat_settings(v, prefix + f.name + "."))
+        else:
+            out[prefix + f.name] = v
+    return out
+
+
+def _fmt_setting(v):
+    if v is None:
+        return "—"
+    if isinstance(v, bool):
+        return "yes" if v else "no"
+    if isinstance(v, float):
+        return f"{v:.6g}"
+    if isinstance(v, tuple):
+        return " → ".join(_fmt_setting(x) for x in v)
+    return str(v)
+
+
+def run_settings_table(run_cfg, now_cfg):
+    """Settings of the displayed run next to the current controls; changed settings first."""
+    then, now = _flat_settings(run_cfg), _flat_settings(now_cfg)
+    rows = [{"Setting (SI units)": k, "That run": _fmt_setting(v), "Now": _fmt_setting(now.get(k)),
+             "Changed": now.get(k) != v} for k, v in then.items()]
+    rows.sort(key=lambda r: not r["Changed"])
+    return pd.DataFrame(rows)
+
+
+def results_header(res, cfg, key, button):
+    """Save action for the displayed run, plus a "Previous run" notice when the controls no longer match it."""
+    stale = cfg != res.config
+    left, right = st.columns([2, 4])
+    save_button(left, res, key)
+    if stale:
+        right.warning(f"**Previous run** · these results (and *Save for comparison*) come from the settings you "
+                      f"last ran, not the controls above. Press **{button}** to update them.",
+                      icon=":material/history:")
+        with right.expander("Settings that produced these results", icon=":material/list_alt:"):
+            st.dataframe(run_settings_table(res.config, cfg), hide_index=True, use_container_width=True)
+    return stale
+
+
 def run_bar(label, key):
     """Big primary action button + reset, side by side."""
     b1, b2, _ = st.columns([2, 1, 3])
@@ -847,7 +941,7 @@ def page_basic():
     if reset:
         ss.last_basic = None
     if ss.last_basic is not None:
-        save_button(st.columns([2, 4])[0], ss.last_basic, "fp")
+        results_header(ss.last_basic, cfg, "fp", "Run simulation")
         show_basic(ss.last_basic, "fp")
     else:
         st.info("Set the controls above, then press **Run simulation**.")
@@ -866,7 +960,7 @@ def page_full():
     if reset:
         ss.last_full = None
     if ss.last_full is not None:
-        save_button(st.columns([2, 4])[0], ss.last_full, "fe")
+        results_header(ss.last_full, cfg, "fe", "Ignite")
         show_full(ss.last_full, "fe")
     else:
         st.info("Set the controls above, then press **Ignite**.")
@@ -1008,6 +1102,7 @@ def award(keys, source):
 def record_run(res, source):
     """Every simulation (Free Play or a mission attempt) counts toward achievements."""
     ss.n_runs = ss.get("n_runs", 0) + 1
+    ss.latest_run = {"res": res, "source": source, "seq": ss.n_runs}   # what the top bar shows
     award(ach.check_run(res), source)
 
 
@@ -1042,6 +1137,36 @@ def _badge_card(a, info):
                 f"{body}</div>", unsafe_allow_html=True)
 
 
+def _achievement_tab_css(dark: bool) -> str:
+    """Large outlined card-style CSS scoped to the Achievements category tabs."""
+    if dark:
+        bg, border, ink, shadow = "#161b26", "#334155", "#cbd5e1", "none"
+        h_bg, h_border = "#1e2536", "#64748b"
+        a_bg, a_border, a_ink, ring = "rgba(14,165,233,0.18)", "#38bdf8", "#f0f9ff", "rgba(56,189,248,0.22)"
+    else:
+        bg, border, ink, shadow = "#f8fafc", "#cbd5e1", "#1e293b", "0 1px 2px rgba(15,23,42,0.05)"
+        h_bg, h_border = "#f1f5f9", "#64748b"
+        a_bg, a_border, a_ink, ring = "#eff6ff", "#0284c7", "#0369a1", "rgba(2,132,199,0.16)"
+    s = ".st-key-ach_tabs"
+    return (
+        f"<style>"
+        f"{s} [data-baseweb='tab-list']{{gap:0.75rem;flex-wrap:wrap;padding:0.25rem 0 0.65rem 0;"
+        f"border-bottom:none !important;}}"
+        f"{s} [data-baseweb='tab-highlight'],{s} [data-baseweb='tab-border']{{display:none !important;}}"
+        f"{s} button[data-baseweb='tab']{{flex:1 1 200px;min-height:3.4rem;padding:0.75rem 1.25rem;"
+        f"border-radius:12px;border:1.5px solid {border} !important;background:{bg} !important;"
+        f"color:{ink} !important;justify-content:center;box-shadow:{shadow};"
+        f"transition:border-color .12s ease,background-color .12s ease,box-shadow .12s ease;}}"
+        f"{s} button[data-baseweb='tab'] p,{s} button[data-baseweb='tab'] span"
+        f"{{font-size:1.04rem !important;font-weight:600 !important;line-height:1.3 !important;margin:0 !important;}}"
+        f"{s} button[data-baseweb='tab']:hover{{border-color:{h_border} !important;"
+        f"background:{h_bg} !important;color:{a_ink} !important;}}"
+        f"{s} button[data-baseweb='tab'][aria-selected='true']{{border:2px solid {a_border} !important;"
+        f"background:{a_bg} !important;color:{a_ink} !important;box-shadow:0 0 0 3px {ring};}}"
+        f"</style>"
+    )
+
+
 def page_achievements():
     st.header("Achievements")
     got = ss.get("achievements", {})
@@ -1055,20 +1180,32 @@ def page_achievements():
                "Mode attempt. Mission, quiz and lab badges come from your progress. Achievements last for this "
                "browser session.")
     show = st.radio("Show", ["All", "Unlocked", "Locked"], horizontal=True, key="ach_filter")
-    for cat, tab in zip(ach.CATEGORIES, st.tabs([f"{cat} ({sum(x.key in got for x in ach.ACHIEVEMENTS if x.category == cat)}"
-                                                  f"/{sum(x.category == cat for x in ach.ACHIEVEMENTS)})"
-                                                  for cat in ach.CATEGORIES])):
-        with tab:
-            items = [x for x in ach.ACHIEVEMENTS if x.category == cat
-                     and (show == "All" or (show == "Unlocked") == (x.key in got))]
-            if not items:
-                st.info("Nothing here yet." if show == "Unlocked" else "All unlocked. Nice work!")
-                continue
-            for row in range(0, len(items), 4):
-                cols = st.columns(4)
-                for col, x in zip(cols, items[row:row + 4]):
-                    with col:
-                        _badge_card(x, got.get(x.key))
+    st.html(_achievement_tab_css(plots.DARK))
+    cat_icons = {
+        ach.FREE: ":material/local_fire_department:",
+        ach.MISSIONS: ":material/flag:",
+        ach.QUIZ: ":material/quiz:",
+        ach.LAB: ":material/science:",
+    }
+    tab_labels = [
+        f"{cat_icons.get(cat, ':material/workspace_premium:')} {cat} "
+        f"({sum(x.key in got for x in ach.ACHIEVEMENTS if x.category == cat)}"
+        f"/{sum(x.category == cat for x in ach.ACHIEVEMENTS)})"
+        for cat in ach.CATEGORIES
+    ]
+    with st.container(key="ach_tabs"):
+        for cat, tab in zip(ach.CATEGORIES, st.tabs(tab_labels)):
+            with tab:
+                items = [x for x in ach.ACHIEVEMENTS if x.category == cat
+                         and (show == "All" or (show == "Unlocked") == (x.key in got))]
+                if not items:
+                    st.info("Nothing here yet." if show == "Unlocked" else "All unlocked. Nice work!")
+                    continue
+                for row in range(0, len(items), 4):
+                    cols = st.columns(4)
+                    for col, x in zip(cols, items[row:row + 4]):
+                        with col:
+                            _badge_card(x, got.get(x.key))
 
 
 def page_compare():
@@ -1211,7 +1348,8 @@ def _inv_tables(name, d):
         h_lo, h_hi = d["height"][0], d["height"][-1]
         h_opt = min(d["height"], key=lambda r: r["Twg_max"])
         text = ("Channel count is a trade-off with an optimum. Fewer channels mean less total flow area, so the coolant "
-                "runs faster (higher h_c), but each channel serves a wider strip of wall and Δp ∝ v² climbs. More "
+                "runs faster (higher $h_c$), but each channel serves a wider strip of wall and Δp ∝ v² climbs. "
+                "More "
                 "channels add flow area, so the coolant actually slows down, but the closer-spaced ribs add fin area "
                 "that carries heat into the fuel; past a point the channels no longer fit around the throat. "
                 f"With fixed pump pressures, a higher jacket Δp reduces the fuel flow, so pump power goes down with "
@@ -1232,14 +1370,15 @@ def _inv_tables(name, d):
         for a, b in best.items():
             if b["eps"] == eps_max:      # no interior optimum: Isp still rising at the largest nozzle tested
                 lines.append(f"{a}: no optimum. Isp is still rising at ε = {eps_max}, the largest tested "
-                             f"({b['isp']:.1f} s)" + (": in vacuum p_a = 0, so a bigger nozzle always helps "
+                             f"({b['isp']:.1f} s)" + (": in vacuum $p_a = 0$, so a bigger nozzle always helps "
                                                        "(limited in practice by size and weight)" if b["pa_bar"] == 0
                                                        else ""))
             else:
                 lines.append(f"{a}: best ε = {b['eps']} → {b['isp']:.1f} s")
         text = ("At each altitude with air around it, Isp peaks near the expansion ratio where exit pressure "
-                "matches ambient (p_e = p_a), and that best ε grows as p_a falls. ✕ markers flag separation risk "
-                "(p_e < 0.4 p_a).  \n" + "  \n".join(lines))
+                "matches ambient ($p_e = p_a$), and that best $\\varepsilon$ grows as $p_a$ falls. "
+                "✕ markers flag separation "
+                "risk ($p_e < 0.4\\,p_a$).  \n" + "  \n".join(lines))
         return plots.inv_expansion_figure(d), text, {"expansion_vs_altitude": pd.DataFrame(d["rows"])}
     rows = d
     ratios = [r["t90_ms"] / r["t90_theory_ms"] for r in rows]
@@ -1434,7 +1573,8 @@ ASSUMPTIONS = [
       r"\eta_f = \frac{1}{1 + 0.05\,(s/D_t)\,F^{-0.8}}"]),
     ("Nozzle (SSSF)", ":material/air:",
      "1-D, steady, adiabatic, isentropic except one normal shock; quasi-steady coupling to the chamber (nozzle "
-     "residence time ≪ chamber filling time). Separation (p_e < 0.4 p_a) is flagged, not modelled. Conical divergence "
+     "residence time ≪ chamber filling time). Separation ($p_e < 0.4\\,p_a$) is flagged, not modelled. Conical "
+     "divergence "
      "loss on the momentum thrust (switchable in the Chamber & nozzle controls).",
      [r"\dot m = \frac{p_c A_t}{c^*}, \qquad F = \lambda\, \dot m V_e + (p_e - p_a) A_e, \qquad "
       r"\lambda = \frac{1 + \cos\alpha}{2}, \qquad I_{sp} = \frac{F}{\dot m g_0}"]),
@@ -1505,8 +1645,9 @@ PARTS = {
              "system from chamber pressure oscillations.",
         eqs=[r"\Delta p = \frac{\dot m^2}{2\rho\,(C_d A)^2}",
              r"p_{pump} - p_c = \frac{\dot m^2}{2\rho}\sum_i \frac{1}{(C_d A)_i^2} \;(+\,\Delta p_{jacket})"],
-        assume=["Orifice flow of an incompressible liquid; valve opening scales C_dA linearly.",
-                "No reverse flow (check valves).", "Rule of thumb: injector Δp ≥ 15% of p_c to avoid chugging."],
+        assume=["Orifice flow of an incompressible liquid; valve opening scales $C_d A$ linearly.",
+                "No reverse flow (check valves).",
+                "Rule of thumb: injector $\\Delta p \\ge 15\\%$ of $p_c$ to avoid chugging."],
         where="Full Engine Lab → Valves tab (and Advanced tab for orifice sizes)."),
     "Cooling jacket": dict(
         icon=":material/ac_unit:", role="Steady-flow heat exchanger", blocks={"cj"},
@@ -1726,6 +1867,7 @@ section[data-testid="stSidebar"] [data-testid="stCaptionContainer"] { letter-spa
 .katex-display > .katex { font-size: 1.5em; }
 .stMarkdown .katex { font-size: 1.12em; }
 /* top bar numbers */
+.tb-s { font-size: .8rem; color: #64748b; }
 .tb-k { font-size: .68rem; letter-spacing: .14em; color: #64748b; text-transform: uppercase; }
 .tb-v { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 1.05rem; font-weight: 700;
   color: inherit; }
@@ -1757,10 +1899,9 @@ def nav_rail():
 
 
 def _latest_result():
-    """Most recent simulation from any mode, for the top-bar readout."""
-    cands = [r for r in (ss.get("last_full"), ss.get("last_basic"),
-                         ss.last_mission[1] if ss.get("last_mission") else None) if r is not None]
-    return cands[0] if cands else None
+    """(result, source) of the most recently completed simulation in any mode, or (None, None)."""
+    run = ss.get("latest_run")
+    return (run["res"], run["source"]) if run else (None, None)
 
 
 def _remove_saved(i):
@@ -1776,9 +1917,14 @@ def top_bar(box):
         cols = st.columns([1.5, 0.8, 0.65, 0.8, 1.05, 1.3, 1.3, 1.3], vertical_alignment="center")
         cols[0].markdown(f"<div class='tb-k'>Now viewing</div><div class='tb-v'>{LABEL.get(ss.nav, ss.nav)}</div>",
                          unsafe_allow_html=True)
-        r = _latest_result()
-        stats = [("Thrust", f"{r.thrust.max()/1e3:.2f} kN"), ("Isp", f"{r.isp[int(np.argmax(r.thrust))]:.0f} s"),
-                 ("Chamber", f"{r.p_c.max()/1e5:.1f} bar")] if r is not None else [("Last run", "—"), ("", ""), ("", "")]
+        r, source = _latest_result()
+        last = (f"<div class='tb-k' style='margin-top:.3rem'>Last run</div>"
+                f"<div class='tb-s'>{html.escape(source)}</div>") if r is not None else ""
+        cols[0].markdown(last, unsafe_allow_html=True)
+        stats = [("Peak thrust", f"{r.thrust.max()/1e3:.2f} kN"),
+                 ("Isp at peak thrust", f"{r.isp[int(np.argmax(r.thrust))]:.0f} s"),
+                 ("Peak chamber p", f"{r.p_c.max()/1e5:.1f} bar")] if r is not None else [("Last run", "—"),
+                                                                                           ("", ""), ("", "")]
         for col, (k_, v_) in zip(cols[1:4], stats):
             col.markdown(f"<div class='tb-k'>{k_}</div><div class='tb-v'>{v_}</div>", unsafe_allow_html=True)
 
@@ -1845,6 +1991,7 @@ def top_bar(box):
                       args=("Achievements",), use_container_width=True)
 
 
+restore_lab_settings()
 st.markdown(STYLE, unsafe_allow_html=True)
 try:                                   # charts follow Streamlit's light / dark theme
     plots.set_theme(st.context.theme.type == "dark")
@@ -1856,3 +2003,4 @@ PAGES[ss.nav]()
 check_progress_achievements()
 top_bar(top)
 announce_new_badges()
+keep_lab_settings()

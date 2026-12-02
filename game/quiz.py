@@ -190,7 +190,7 @@ def _inv4(d):
         _q("inv4-vac", "In vacuum, what does Isp do as ε increases?",
            "Keeps rising: with no air outside, a bigger nozzle always helps",
            ["Peaks at ε = 6", "Falls", "Stays constant"],
-           "With p_a = 0 there is no over-expansion. Real vacuum nozzles stop at a size and mass limit, not an "
+           "With $p_a = 0$ there is no over-expansion. Real vacuum nozzles stop at a size and mass limit, not an "
            "Isp optimum."),
     ]
 

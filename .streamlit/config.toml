@@ -1,3 +1,7 @@
 [theme]
 # one calm accent colour for primary buttons, the selected nav item and segmented controls
 primaryColor = "#0284c7"
+
+[global]
+# Free Play controls are restored through session state after navigation (see keep_lab_settings in app.py)
+disableWidgetStateDuplicationWarning = true

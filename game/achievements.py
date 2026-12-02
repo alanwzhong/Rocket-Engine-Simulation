@@ -81,7 +81,7 @@ ACHIEVEMENTS = [
     Achievement("supersonic", "🌀", "Mach 3", "Exhaust left the nozzle faster than Mach 3.",
                 "Make the exit Mach number reach 3 (big expansion ratio).", FREE, lambda f: f["Me_max"] >= 3.0),
     Achievement("perfect_expansion", "🎯", "Perfectly Expanded",
-                "The nozzle hit p_e = p_a during the burn: the textbook ideal.",
+                "The nozzle hit pₑ = pₐ during the burn: the textbook ideal.",
                 "Match the nozzle exit pressure to the outside pressure.", FREE,
                 lambda f: any(r.startswith("Ideally") for r in f["regimes"])),
     Achievement("shock_inside", "💥", "Shock to the System", "Put a normal shock inside your nozzle.",
