@@ -822,23 +822,39 @@ def _inv_tables(name, d):
                                                    "isp_vs_of_map": pd.DataFrame(d["map"])}
     if name.startswith("2"):
         rows = d
-        parts = []
+        parts, deltas = [], {}
         for p in dict.fromkeys(r["propellant"] for r in rows):
             rg = next(r for r in rows if r["propellant"] == p and r["cooling"] == "regen")
             no = next(r for r in rows if r["propellant"] == p and r["cooling"] == "none")
+            disp = rg["isp"] - no["isp"]
+            deltas[p] = disp
             parts.append(f"{p}: {no['Twg_max']:.0f} K bare → {rg['Twg_max']:.0f} K cooled "
-                         f"(fuel +{rg['T_fuel_out'] - no['T_fuel_out']:.0f} K, Isp {rg['isp'] - no['isp']:+.1f} s)")
+                         f"(fuel +{rg['T_fuel_out'] - no['T_fuel_out']:.0f} K, Isp {disp:+.1f} s)")
+        lowered = [p for p, dv in deltas.items() if dv < 0]
+        note = (f"for {', '.join(lowered)} the jacket pressure drop lowers Isp ({min(deltas.values()):+.1f} s)"
+                if lowered else f"all combinations shift within {min(deltas.values()):+.1f} to {max(deltas.values()):+.1f} s")
         text = ("Without a jacket the wall floats to the gas recovery temperature and would melt. With it, "
-                "the wall stays hundreds of kelvin cooler and the heat goes back into the chamber in the fuel, so "
-                "Isp barely changes; the cost is pressure drop and pump power.  \n" + "  \n".join(parts))
+                "the wall stays hundreds of kelvin cooler and the heat goes back into the chamber in the fuel; the "
+                "cost is pressure drop and pump power. Isp changes by only a few seconds "
+                f"({min(deltas.values()):+.1f} to {max(deltas.values()):+.1f} s), and the sign depends on the "
+                f"propellant ({note}).  \n" + "  \n".join(parts))
         return plots.inv_cooling_figure(rows), text, {"cooling": pd.DataFrame(rows)}
     if name.startswith("3"):
         ok = [r for r in d["count"] if r["fits"] and r["Twg_max"] <= r["wall_limit"]]
+        c_lo, c_hi = d["count"][0], d["count"][-1]
+        h_lo, h_hi = d["height"][0], d["height"][-1]
+        h_opt = min(d["height"], key=lambda r: r["Twg_max"])
         text = ("Channel count is a trade-off with an optimum. Fewer channels mean less total flow area, so the coolant "
                 "runs faster (higher h_c), but each channel serves a wider strip of wall and Δp ∝ v² climbs. More "
                 "channels add flow area, so the coolant actually slows down, but the closer-spaced ribs add fin area "
-                "that carries heat into the fuel; past a point the channels no longer fit around the throat. Taller "
-                "channels likewise add fin area but slow the coolant down. "
+                "that carries heat into the fuel; past a point the channels no longer fit around the throat. "
+                f"With fixed pump pressures, a higher jacket Δp reduces the fuel flow, so pump power goes down with "
+                f"fewer channels ({c_lo['pump_kW']:.0f} kW at {c_lo['n_channels']} channels vs {c_hi['pump_kW']:.0f} kW "
+                f"at {c_hi['n_channels']}); the cost of fewer channels shows up as lower flow, chamber pressure and "
+                f"thrust, not as higher pump power. Channel height likewise has an optimum ({h_opt['h_mm']:g} mm): "
+                f"very short channels have a huge Δp ({h_lo['dp_jacket_bar']:.0f} bar at {h_lo['h_mm']:g} mm), and "
+                f"very tall ones lose fin efficiency and slow the coolant ({h_hi['Twg_max']:.0f} K at "
+                f"{h_hi['h_mm']:g} mm). "
                 + (f"Channel counts that keep the wall under its limit and fit: {ok[0]['n_channels']}–{ok[-1]['n_channels']}."
                    if ok else "No channel count both fits and keeps the wall under its limit at these settings."))
         return plots.inv_channels_figure(d), text, {"channel_count": pd.DataFrame(d["count"]),
