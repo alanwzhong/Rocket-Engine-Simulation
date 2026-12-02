@@ -321,12 +321,28 @@ def build_scene(res, n_frames=N_FRAMES, height=900):
 
     # component names under the engine (old -y is "down" once the scene is turned horizontal)
     x_conv = float(x[np.argmax(r < rc * 0.995)]) if np.any(r < rc * 0.995) else 0.5 * x_inj
-    for rad, zz, text in ((rc, -(x_inj + 0.5 * (x_conv - x_inj)), "combustion chamber"),
-                          (rt, 0.0, "throat"), (0.5 * (rt + re), -0.6 * x_exit, "nozzle")):
+    for rad, zz, text in ((rt, 0.0, "throat"), (0.5 * (rt + re), -0.6 * x_exit, "nozzle")):
         label(0.0, -1.18 * (max(rad, rt) + skin) - 0.15 * rc, zz, text, "bottom center")
     add(go.Scatter3d(x=labels["x"], y=labels["y"], z=labels["z"], text=labels["text"], mode="text",
                      textposition=labels["pos"], textfont=dict(size=13, color="#e2e8f0"),
                      hoverinfo="skip", showlegend=False))
+
+    # live labels on the engine itself (updated every frame): chamber gas temperature under the chamber,
+    # and the nozzle's flow regime with exit Mach and p_e/p_a at the exit
+    def live_text(k):
+        flowing = res.mdot_out[k] > 0
+        # the Basic Lab already has a chamber-temperature gauge, so only the full engine shows it here
+        chamber = f"combustion chamber<br><b>{res.T_c[k]:.0f} K</b>" if full else "combustion chamber"
+        if not flowing:
+            return [chamber, "<b>NO FLOW</b>"]
+        regime = res.regime[k].split(" (")[0].upper()
+        ratio = "vacuum" if pa[k] <= 0 else f"p_e/p_a {res.pe[k]/pa[k]:.2f}"
+        return [chamber, f"<b>{regime}</b><br>Mach {res.Me[k]:.2f} · {ratio}"]
+
+    add(go.Scatter3d(x=[0.0, 0.0], y=[-1.18 * (rc + skin) - 0.15 * rc, -(re + skin) - 0.55 * rc],
+                     z=[-(x_inj + 0.5 * (x_conv - x_inj)), -(x_exit + 0.35 * re)], mode="text",
+                     text=live_text(k_show), textposition=["bottom center", "bottom right"],
+                     textfont=dict(size=14, color="#f8fafc"), hoverinfo="skip", showlegend=False), "live")
 
     # ---------------- numbered stations with hover cards ----------------
     # 1 injector face · 2 end of the chamber · 3 throat · 4 nozzle exit. Hover text is refreshed every frame.
@@ -492,19 +508,16 @@ def build_scene(res, n_frames=N_FRAMES, height=900):
     # ---------------- frames ----------------
     def readout(k):
         """Live numbers for frame k, shown as the slider's current value (cheap to update, unlike the title)."""
+        # thrust, chamber pressure, Isp, wall and O/F are on the gauges; regime and gas T are on the engine
         sep = "   ·   "
-        regime = res.regime[k].split(" (")[0].upper()
-        parts = [f"<b>{regime}</b>", f"t {res.t[k]:.3f} s", f"chamber {res.p_c[k]/1e5:.1f} bar",
-                 f"thrust {res.thrust[k]/1e3:.2f} kN"]
+        parts = [f"<b>t = {res.t[k]:.3f} s</b>"]
         if getattr(cfg, "climb", None):
-            parts.append(f"altitude {res.altitude[k]/1000:.1f} km")
+            parts.append(f"altitude {res.altitude[k]/1000:.1f} km (p_a {res.pa[k]/1e5:.3f} bar)")
         if full:
-            if res.mdot_in[k] > 1e-9:
-                of = f"{res.of_in[k]:.2f}" if np.isfinite(res.of_in[k]) else "one propellant only"
-                parts += [f"O/F {of}", f"gas {res.T_c[k]:.0f} K", f"wall {res.T_wg_max[k]:.0f} K",
-                          f"fuel {res.T_fuel_inj[k]:.0f} K"]
-            else:
-                parts.append("valves closed")
+            parts.append(f"fuel into injector {res.T_fuel_inj[k]:.0f} K" if res.mdot_in[k] > 1e-9
+                         else "valves closed")
+        else:
+            parts.append("valve open" if cfg.valve_open_time <= res.t[k] < cfg.valve_close_time else "valve closed")
         return sep.join(parts)
 
     # ---------------- gauges (animated with the scene) ----------------
@@ -546,6 +559,7 @@ def build_scene(res, n_frames=N_FRAMES, height=900):
         gx_, gy_, gz_ = gas_dots(k, phase)
         data.append(go.Scatter3d(x=gx_, y=gy_, z=gz_)); tr.append(dyn["gdots"])
         data.append(go.Scatter3d(hovertext=station_cards(k))); tr.append(dyn["stations"])
+        data.append(go.Scatter3d(text=live_text(k))); tr.append(dyn["live"])
         if "info" in dyn:
             data.append(go.Scatter3d(hovertext=info_cards(k))); tr.append(dyn["info"])
         for n_g, gs in enumerate(gauges):
