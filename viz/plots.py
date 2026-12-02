@@ -23,13 +23,16 @@ SECONDARY_BAR = "#64748b"
 # shows every curve's value at once, legend on top. (The app passes theme=None to Streamlit so
 # this template is used instead of Streamlit's own chart theme.)
 # --------------------------------------------------------------------------------------------
+FONT = "Inter, Segoe UI, Helvetica Neue, Arial, sans-serif"
+
+
 def _template(dark):
     ink, sub, grid, line, bg = (("#e2e8f0", "#cbd5e1", "#262c38", "#3b4252", "#0e1117") if dark else
                                 ("#1e293b", "#334155", "#e9edf2", "#b8c2cc", "white"))
     axis = dict(showgrid=True, gridcolor=grid, zeroline=False, linecolor=line, ticks="outside", tickcolor=line,
                 title=dict(font=dict(size=14, color=sub)), automargin=True)
     return go.layout.Template(layout=dict(
-        font=dict(family="Inter, Segoe UI, Helvetica Neue, Arial, sans-serif", size=14, color=ink),
+        font=dict(family=FONT, size=14, color=ink),
         title=dict(font=dict(size=17, color=ink), x=0.0, xanchor="left", y=0.97, yanchor="top"),
         colorway=COLORS, paper_bgcolor=bg, plot_bgcolor=bg, xaxis=axis, yaxis=axis,
         hovermode="x unified", hoverlabel=dict(bgcolor="#0f172a" if dark else "white", font=dict(size=13)),

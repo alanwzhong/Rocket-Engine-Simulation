@@ -384,3 +384,39 @@ def test_playback_speed_is_set_per_page_and_tab_and_remembered():
     at.sidebar.button(key="nav_" + _slug("Free Play · Basic Lab")).click().run()
     _ok(at)
     assert at.session_state["spd_fp_hist"] == 1.0              # remembered after navigating away
+
+
+# ---------------------------------------------------------------- theme
+def _chart_layout(at):
+    return json.loads(at.get("plotly_chart")[0].proto.spec)["layout"]
+
+
+def test_dark_by_default_and_top_bar_switches_to_a_readable_light_theme():
+    cfg = open(os.path.join(ROOT, ".streamlit", "config.toml")).read()
+    assert 'base = "dark"' in cfg                                       # dark is the default theme
+    at = _open("Free Play · Basic Lab")
+    at.button(key="fp_go").click().run()
+    assert at.session_state["light"] is False
+    assert not any("--lt-bg" in m.value for m in at.markdown)
+    dark = _chart_layout(at)
+    assert dark["paper_bgcolor"] == "#0e1117" and dark["font"]["color"] == "#e2e8f0"
+
+    at.button(key="top_theme").click().run()                            # top-right switch
+    _ok(at)
+    assert at.session_state["light"] is True and at.query_params["theme"] == ["light"]
+    assert any("--lt-bg" in m.value for m in at.markdown)                 # light stylesheet is on the page
+    light = _chart_layout(at)
+    assert light["paper_bgcolor"] == "#ffffff" and light["font"]["color"] == "#1e293b"   # charts follow
+    at.sidebar.button(key="nav_" + _slug("Validation & Benchmarks")).click().run()
+    assert at.session_state["light"] is True                            # the choice holds across pages
+
+    at.button(key="top_theme").click().run()
+    assert at.session_state["light"] is False and at.query_params["theme"] == ["dark"]
+
+
+def test_light_theme_is_restored_from_the_url():
+    at = AppTest.from_file(APP, default_timeout=300)
+    at.query_params["theme"] = "light"
+    at.run()
+    _ok(at)
+    assert at.session_state["light"] is True

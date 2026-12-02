@@ -231,3 +231,16 @@ def test_schematic_draws_component_shapes_that_follow_the_instant():
                                                           nozzle=NozzleGeometry(0.06, 8.0), mdot_feed=5.0)), 50)
     assert not [s for s in basic.layout.shapes if s.type == "rect"]
 
+
+
+def test_scene_player_has_a_light_version():
+    import re
+
+    fig = scene3d.build_scene(simulate_engine(_short_cfg()), n_frames=8)
+    dark, light = scene3d.player_html(fig), scene3d.player_html(fig, light=True)
+    assert "background: #0b1220" in dark and "background: #f4f7fb" in light       # page behind the scene
+    assert '"bgcolor":"#0b1220"' in dark and '"bgcolor":"#0b1220"' not in light     # 3-D scene background
+    assert '"paper_bgcolor":"#f4f7fb"' in light
+    fonts = set(re.findall(r'"font":\{[^}]*"color":"(#[0-9a-f]{6})"', light))
+    assert fonts and not fonts & {"#e2e8f0", "#f8fafc", "#f1f5f9"}                 # no pale text on light bg
+    assert "Plotly.animate('scene', null" not in light                              # still no autoplay

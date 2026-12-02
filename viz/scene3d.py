@@ -682,7 +682,36 @@ def _turn(tr):
 PLOTLY_CDN = "https://cdn.jsdelivr.net/npm/plotly.js-dist-min@{v}/plotly.min.js"
 
 
-def player_html(fig):
+# light theme: the scene is built with dark UI colours; these swap them (text, panels, hover box) for light ones
+LIGHT_FONT = {"#e2e8f0": "#1e293b", "#f8fafc": "#0f172a", "#f1f5f9": "#0f172a", "#cbd5e1": "#334155"}
+LIGHT_BG = {"#0b1220": "#f4f7fb", "#1e293b": "#e2e8f0", "#0f172a": "#ffffff", "#334155": "#cbd5e1"}
+PLAYER_COLORS = {
+    False: dict(bg="#0b1220", ink="#e2e8f0", btn="#1e293b", btn_ink="#f1f5f9", btn_hover="#273449", edge="#38bdf8",
+                muted="#94a3b8", live="#f8fafc", halo="#0b1220", shade="none"),
+    True: dict(bg="#f4f7fb", ink="#1e293b", btn="linear-gradient(#ffffff, #eef2f7)", btn_ink="#0f172a",
+               btn_hover="#e0f2fe", edge="#0284c7", muted="#475569", live="#0f172a", halo="#ffffff",
+               shade="0 1px 2px rgba(15,23,42,.12)"),
+}
+
+
+def _light_colors(o, parent=""):
+    """Swap the dark UI colours of a figure dict for light ones: font colours and *bgcolor values only."""
+    if isinstance(o, dict):
+        for k, v in o.items():
+            if isinstance(v, str):
+                if k == "color" and parent.endswith("font"):
+                    o[k] = LIGHT_FONT.get(v.lower(), v)
+                elif k.endswith("bgcolor"):
+                    o[k] = LIGHT_BG.get(v.lower(), v)
+            else:
+                _light_colors(v, k)
+    elif isinstance(o, (list, tuple)):
+        for v in o:
+            _light_colors(v, parent)
+    return o
+
+
+def player_html(fig, light=False):
     """
     The animated scene as a self-contained HTML page with its own Play / Resume / Pause buttons, time slider and
     readout. 3-D animation redraws the whole figure every frame; Plotly's in-figure buttons are redrawn too, which
@@ -690,9 +719,11 @@ def player_html(fig):
     and frames are stepped one at a time (the next starts only after the previous has drawn), so Pause always lands.
     """
     import json
+    import plotly.io as pio
     import plotly.offline as po
 
     f = go.Figure(fig)
+    pc = PLAYER_COLORS[bool(light)]
     steps = f.layout.sliders[0].steps if f.layout.sliders else []
     names = [s.args[0][0] for s in steps]
     labels = [s.label for s in steps]
@@ -711,27 +742,30 @@ def player_html(fig):
     f.update_layout(height=plot_h)
     # auto_play=False: to_html would otherwise start Plotly's own animation loop on load, racing this player
     # (out of sync labels, an animation Pause cannot stop, extra load on the main thread)
-    body = f.to_html(full_html=False, include_plotlyjs=False, div_id="scene", auto_play=False,
-                     config={"displaylogo": False, "responsive": True})
+    # light theme: recolour the serialised figure last (it encodes the arrays, which the code above indexes)
+    body = pio.to_html(_light_colors(f.to_plotly_json()) if light else f, full_html=False, include_plotlyjs=False,
+                       div_id="scene", auto_play=False, validate=False,
+                       config={"displaylogo": False, "responsive": True})
     cdn = PLOTLY_CDN.format(v=po.get_plotlyjs_version())
     return f"""<!doctype html><html><head><meta charset="utf-8">
 <script src="{cdn}"></script>
 <style>
-  html, body {{ margin: 0; background: #0b1220; color: #e2e8f0;
+  html, body {{ margin: 0; background: {pc["bg"]}; color: {pc["ink"]};
                font-family: {FONT}; }}
   #bar {{ padding: 6px 14px 12px; }}
   #readout {{ font-size: 16px; min-height: 24px; margin: 2px 0 8px; letter-spacing: .01em; }}
-  #slider {{ width: 100%; accent-color: #38bdf8; height: 18px; margin: 0 0 10px; cursor: pointer; }}
-  .btn {{ font: 600 15px {FONT}; color: #f1f5f9; background: #1e293b; border: 1.5px solid #38bdf8;
-          border-radius: 10px; padding: 8px 18px; margin-right: 8px; cursor: pointer; user-select: none; }}
-  .btn:hover {{ background: #273449; }}
-  .btn.primary {{ background: #0284c7; border-color: #0284c7; }}
+  #slider {{ width: 100%; accent-color: {pc["edge"]}; height: 18px; margin: 0 0 10px; cursor: pointer; }}
+  .btn {{ font: 600 15px {FONT}; color: {pc["btn_ink"]}; background: {pc["btn"]}; border: 1.5px solid {pc["edge"]};
+          border-radius: 10px; padding: 8px 18px; margin-right: 8px; cursor: pointer; user-select: none;
+          box-shadow: {pc["shade"]}; }}
+  .btn:hover {{ background: {pc["btn_hover"]}; }}
+  .btn.primary {{ background: #0284c7; border-color: #0284c7; color: #ffffff; }}
   .btn.primary:hover {{ background: #0369a1; }}
-  .btn.on {{ box-shadow: 0 0 0 2px #38bdf8 inset; }}
-  #state {{ font-size: 14px; color: #94a3b8; margin-left: 6px; }}
+  .btn.on {{ box-shadow: 0 0 0 2px {pc["edge"]} inset; }}
+  #state {{ font-size: 14px; color: {pc["muted"]}; margin-left: 6px; }}
   #offline {{ display: none; padding: 40px; font-size: 16px; }}
-  .live {{ position: absolute; pointer-events: none; font: 18px {FONT}; color: #f8fafc; line-height: 1.25;
-           text-shadow: 0 1px 3px #0b1220, 0 0 6px #0b1220; white-space: nowrap; }}
+  .live {{ position: absolute; pointer-events: none; font: 18px {FONT}; color: {pc["live"]}; line-height: 1.25;
+           text-shadow: 0 1px 3px {pc["halo"]}, 0 0 6px {pc["halo"]}; white-space: nowrap; }}
   .live b {{ font-weight: 700; }}
 </style></head><body>
 {body}

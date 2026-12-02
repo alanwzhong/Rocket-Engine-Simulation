@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import html
 import inspect
+import itertools
 import json
 from dataclasses import fields, is_dataclass, replace
 from datetime import datetime
@@ -18,6 +19,7 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 import streamlit.components.v1 as components
+from streamlit.delta_generator import DeltaGenerator
 
 from core.gas import GASES, RP1_PRODUCTS
 from core.nozzle import NozzleGeometry, nozzle_profile, solve_nozzle
@@ -45,6 +47,51 @@ ss.setdefault("saved_runs", [])   # list of (label, result)
 ss.setdefault("last_basic", None)
 ss.setdefault("last_full", None)
 ss.setdefault("last_mission", None)
+
+# Theme: dark by default (.streamlit/config.toml). A custom theme hides Streamlit's own light/dark menu, so the top
+# bar has a switch; light mode is this app's own stylesheet (LIGHT_STYLE). ?theme=light in the URL keeps the choice
+# across a browser reload.
+if "light" not in ss:
+    ss.light = st.query_params.get("theme") == "light"
+
+
+_CARDS = itertools.count()          # restarts on every script run, so card keys are stable for a page
+
+
+def card_key():
+    """Key for a bordered section: Streamlit gives it the class st-key-card_N, which the light theme styles."""
+    return f"card_{next(_CARDS)}"
+
+
+def _page_bg(fig):
+    """
+    Give a Plotly figure an explicit background, text colour and font. Streamlit fills in whatever a figure leaves
+    to its template from its own (dark) base theme, which would put light-theme charts on a dark card with
+    near-white text.
+    """
+    if isinstance(fig, go.Figure):
+        light = ss.get("light")
+        bg, ink = ("#ffffff", "#1e293b") if light else ("#0e1117", "#e2e8f0")
+        fig.update_layout(paper_bgcolor=fig.layout.paper_bgcolor or bg, plot_bgcolor=fig.layout.plot_bgcolor or bg,
+                          font=dict(color=fig.layout.font.color or ink, family=fig.layout.font.family or plots.FONT))
+    return fig
+
+
+if not getattr(DeltaGenerator.plotly_chart, "_page_bg", False):     # wrap once per server process
+    _plotly_chart = DeltaGenerator.plotly_chart
+
+    def _themed_plotly_chart(self, figure_or_data, *args, **kwargs):
+        return _plotly_chart(self, _page_bg(figure_or_data), *args, **kwargs)
+
+    _themed_plotly_chart._page_bg = True
+    DeltaGenerator.plotly_chart = _themed_plotly_chart
+st.plotly_chart = partial(DeltaGenerator.plotly_chart, st._main)   # st.plotly_chart is bound at import time
+
+
+def toggle_theme():
+    ss.light = not ss.light
+    st.query_params["theme"] = "light" if ss.light else "dark"
+
 
 # Free Play controls keep their values while the student visits other pages (Streamlit drops the state of widgets
 # that are not drawn). Restoring a value through session state is intended here, so the duplication warning is off.
@@ -148,7 +195,7 @@ def run_conservation_suite():
 # =====================================================================
 def _panel(title, locked, collapsed=False):
     """Bordered control panel (or a collapsed expander) that holds the tabs."""
-    box = st.expander(title, expanded=False) if collapsed else st.container(border=True)
+    box = st.expander(title, expanded=False) if collapsed else st.container(border=True, key=card_key())
     if not collapsed:
         box.markdown(f"#### {title}")
     if locked:
@@ -581,10 +628,11 @@ def live_preview(cfg):
 def scene(res, key):
     """3-D animated view. Cached per result so widget interaction does not rebuild it."""
     cache = ss.setdefault("_scene_cache", {})
-    if cache.get(key, (None, None))[0] is not res:
+    light = bool(ss.get("light"))
+    if cache.get(key, (None, None))[0] is not res or cache[key][3] != light:
         fig = scene3d.build_scene(res)
-        cache[key] = (res, scene3d.player_html(fig), int(fig.layout.height))
-    _, html, height = cache[key]
+        cache[key] = (res, scene3d.player_html(fig, light=light), int(fig.layout.height), light)
+    _, html, height, _ = cache[key]
     # the player keeps Play / Resume / Pause outside the figure, so animation redraws never swallow a click
     components.html(html, height=height + 6, scrolling=False)
     st.caption("▶ Play from start runs the whole burn (start-up and shutdown in slow motion); drag the slider to scrub. "
@@ -665,7 +713,7 @@ def altitude_note(res, k):
 def warnings_box(res):
     """Operating-limit warnings, grouped so they don't bury the results."""
     if res.warnings:
-        with st.container(border=True):
+        with st.container(border=True, key=card_key()):
             st.markdown(f":material/warning: **{len(res.warnings)} warning{'s' if len(res.warnings) > 1 else ''} from this run**")
             for w in res.warnings:
                 st.warning(w)
@@ -911,7 +959,7 @@ def page_menu():
     for row in (cards[i:i + 3] for i in range(0, len(cards), 3)):
         cols = st.columns(3)
         for col, (title, text, page) in zip(cols, row):
-            with col.container(border=True):
+            with col.container(border=True, key=card_key()):
                 st.markdown(f"### {title}")
                 st.write(text)
                 st.button("Open", key="menu_" + page, use_container_width=True, on_click=go_to, args=(page,))
@@ -1053,7 +1101,7 @@ def page_missions():
         ss.level = levels[nxt].mission
     cols = st.columns(len(campaign.TIERS))
     for tier, col in zip(campaign.TIERS, cols):
-        with col.container(border=True):
+        with col.container(border=True, key=card_key()):
             st.markdown(_tier_badge(tier.key), unsafe_allow_html=True)
             st.caption(tier.blurb)
             for i, lv in enumerate(levels):
@@ -1077,10 +1125,10 @@ def page_missions():
     st.markdown(f"## {lv.chapter} &nbsp; {_tier_badge(lv.tier)}", unsafe_allow_html=True)
     _say(lv.speaker, lv.briefing)
     a, b = st.columns([3, 2])
-    with a.container(border=True):
+    with a.container(border=True, key=card_key()):
         st.markdown(":material/checklist: **Objectives** (all must be met)")
         st.markdown("\n".join(f"- {g}" for g in mis.goals))
-    with b.container(border=True):
+    with b.container(border=True, key=card_key()):
         st.metric("Your best score", f"{cleared[key]:.1f} / 100" if key in cleared else "not cleared yet")
         with st.expander("Hints", icon=":material/lightbulb:"):
             for h in mis.hints:
@@ -1513,7 +1561,7 @@ def quiz_block(name, qs):
     st.markdown(f"### :material/quiz: Quiz · {got} / {quiz.max_points(qs)} points")
     st.progress(done / len(qs), text=f"{done} of {len(qs)} answered · the ★ major-finding question is worth double")
     for i, q in enumerate(qs, 1):
-        with st.container(border=True):
+        with st.container(border=True, key=card_key()):
             star = "★ " if q.major else ""
             st.markdown(f"**{star}Q{i} · {q.points} pts**  \n{q.prompt}")
             answered = q.qid in answers
@@ -1703,7 +1751,7 @@ def page_assumptions():
     for row in range(0, len(ASSUMPTIONS), 2):
         cols = st.columns(2, gap="medium")
         for col, (title, icon, text, eqs) in zip(cols, ASSUMPTIONS[row:row + 2]):
-            with col.container(border=True):
+            with col.container(border=True, key=card_key()):
                 st.markdown(f"#### {icon} {title}")
                 st.write(text)
                 for e in eqs:
@@ -1922,7 +1970,7 @@ def page_explorer():
         st.markdown(f"<span style='background:#e0f2fe;color:#0369a1;padding:3px 10px;border-radius:999px;"
                     f"font-size:.8rem;font-weight:600'>{info['role']}</span>", unsafe_allow_html=True)
         st.write(info["what"])
-        with st.container(border=True):
+        with st.container(border=True, key=card_key()):
             st.plotly_chart(xview.part_diagram(part, res, k), theme=None, key="exp_diag_" + _slug(part),
                             config={"displayModeBar": False})
         st.markdown("**Governing equations**")
@@ -1971,6 +2019,7 @@ section[data-testid="stSidebar"] [data-testid="stCaptionContainer"] { letter-spa
 /* top bar numbers */
 .tb-s { font-size: .8rem; color: #64748b; }
 .tb-k { font-size: .68rem; letter-spacing: .14em; color: #64748b; text-transform: uppercase; }
+.tb-v, [data-testid="stPopoverButton"] p { white-space: nowrap; }
 .tb-v { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 1.05rem; font-weight: 700;
   color: inherit; }
 </style>
@@ -2015,8 +2064,12 @@ def top_bar(box):
     """Header strip on every page: last-run numbers + quick panels for saved runs, missions, quiz, achievements."""
     cleared = ss.get("cleared", {})
     got_badges = ss.get("achievements", {})
-    with box.container(border=True):
-        cols = st.columns([1.5, 0.8, 0.65, 0.8, 1.05, 1.3, 1.3, 1.3], vertical_alignment="center")
+    with box.container(border=True, key=card_key()):
+        cols = st.columns([1.3, 0.85, 0.7, 0.85, 1.15, 1.3, 1.2, 1.25, 0.45], vertical_alignment="center")
+        cols[8].button("", key="top_theme", on_click=toggle_theme,
+                       icon=":material/light_mode:" if not ss.light else ":material/dark_mode:",
+                       help="Switch to the light theme" if not ss.light else "Switch to the dark theme",
+                       use_container_width=True)
         cols[0].markdown(f"<div class='tb-k'>Now viewing</div><div class='tb-v'>{LABEL.get(ss.nav, ss.nav)}</div>",
                          unsafe_allow_html=True)
         r, source = _latest_result()
@@ -2093,12 +2146,135 @@ def top_bar(box):
                       args=("Achievements",), use_container_width=True)
 
 
+# Light theme: the config's base theme is dark, so light mode restyles Streamlit's own widgets here. Stronger text
+# contrast, shaded and outlined buttons, outlined tabs and bordered white sections on a light grey page.
+LIGHT_STYLE = """
+<style>
+:root { --lt-bg: #eef2f6; --lt-surface: #ffffff; --lt-raised: #f7f9fc; --lt-sunken: #e3e9f0; --lt-ink: #0f172a;
+  --lt-ink2: #1e293b; --lt-muted: #3f4b5e; --lt-line: #b4c0cf; --lt-strong: #8796aa; --lt-accent: #0284c7;
+  --lt-accent-ink: #075985; --lt-accent-soft: #e0f2fe; --lt-shadow: 0 1px 2px rgba(15,23,42,.08),
+  0 1px 3px rgba(15,23,42,.06); }
+/* page, header, sidebar */
+.stApp, [data-testid="stAppViewContainer"], [data-testid="stMain"] { background: var(--lt-bg) !important;
+  color: var(--lt-ink) !important; }
+[data-testid="stHeader"] { background: var(--lt-bg) !important; }
+[data-testid="stToolbar"] button, [data-testid="stMainMenu"] button { color: var(--lt-ink2) !important; }
+section[data-testid="stSidebar"], [data-testid="stSidebarContent"] { background: #e6ebf2 !important;
+  border-right: 1px solid var(--lt-line) !important; }
+/* text */
+.stApp h1, .stApp h2, .stApp h3, .stApp h4, .stApp h5, .stApp h6, .stApp p, .stApp li, .stApp label,
+.stApp span, .stApp summary, [data-testid="stMarkdownContainer"], [data-testid="stWidgetLabel"] {
+  color: var(--lt-ink); }
+[data-testid="stCaptionContainer"], [data-testid="stCaptionContainer"] p, .stApp small {
+  color: var(--lt-muted) !important; }
+.stApp a { color: var(--lt-accent-ink) !important; }
+.stApp code { background: var(--lt-sunken) !important; color: #9a3412 !important; }
+.stApp hr { border-color: var(--lt-line) !important; }
+.tb-k, .tb-s { color: var(--lt-muted) !important; }
+/* sections: bordered containers and expanders become white cards */
+.stApp [class*="st-key-card_"], [data-testid="stExpander"] details {
+  background: var(--lt-surface) !important; border: 1.5px solid var(--lt-line) !important;
+  border-radius: 12px !important; box-shadow: var(--lt-shadow) !important; }
+.stApp [data-testid="stVerticalBlock"] { border-color: var(--lt-line) !important; }   /* any other border */
+[data-testid="stExpander"] summary { background: var(--lt-raised) !important; border-radius: 11px 11px 0 0;
+  border-bottom: 1px solid var(--lt-line) !important; }
+[data-testid="stExpander"] details:not([open]) summary { border-bottom: none !important; border-radius: 11px; }
+[data-testid="stExpander"] summary:hover { background: var(--lt-sunken) !important; }
+/* buttons: shaded, outlined, clearly raised */
+.stApp button[kind="secondary"], .stApp [data-testid="stBaseButton-secondary"],
+.stApp [data-testid="stPopoverButton"], .stApp [data-testid="stBaseButton-secondaryFormSubmit"],
+[data-testid="stDownloadButton"] button {
+  background: linear-gradient(#ffffff, #eef2f7) !important; color: var(--lt-ink) !important;
+  border: 1.5px solid var(--lt-strong) !important; box-shadow: var(--lt-shadow) !important; }
+.stApp button[kind="secondary"]:hover, .stApp [data-testid="stBaseButton-secondary"]:hover,
+.stApp [data-testid="stPopoverButton"]:hover, [data-testid="stDownloadButton"] button:hover {
+  background: linear-gradient(#f8fbff, #e1ecf7) !important; border-color: var(--lt-accent) !important;
+  color: var(--lt-accent-ink) !important; }
+.stApp button[kind="primary"], .stApp [data-testid="stBaseButton-primary"] {
+  background: linear-gradient(#0ea5e9, #0284c7) !important; color: #ffffff !important;
+  border: 1.5px solid #0369a1 !important; box-shadow: 0 1px 3px rgba(2,132,199,.35) !important; }
+.stApp button[kind="primary"] *, .stApp [data-testid="stBaseButton-primary"] * { color: #ffffff !important; }
+.stApp button[kind="primary"]:hover { background: linear-gradient(#0284c7, #0369a1) !important; }
+.stApp button:disabled { background: var(--lt-sunken) !important; color: #7b8798 !important;
+  border-color: var(--lt-line) !important; box-shadow: none !important; }
+section[data-testid="stSidebar"] button[kind="tertiary"], section[data-testid="stSidebar"]
+[data-testid="stBaseButton-tertiary"] { color: var(--lt-ink2) !important; border: 1px solid transparent !important; }
+section[data-testid="stSidebar"] button[kind="tertiary"]:hover,
+section[data-testid="stSidebar"] [data-testid="stBaseButton-tertiary"]:hover {
+  background: #ffffff !important; border-color: var(--lt-line) !important; color: var(--lt-accent-ink) !important; }
+/* tabs: an outlined tab strip; the open tab is white and joined to its panel */
+.stApp [data-baseweb="tab-list"] { gap: 4px; border-bottom: 1.5px solid var(--lt-strong) !important; }
+.stApp [data-baseweb="tab-border"] { display: none !important; }
+.stApp [data-baseweb="tab-highlight"] { background: var(--lt-accent) !important; height: 3px !important; }
+.stApp button[data-baseweb="tab"] { background: var(--lt-sunken) !important; border: 1.5px solid var(--lt-line)
+  !important; border-bottom: none !important; border-radius: 8px 8px 0 0 !important; padding: 6px 14px !important;
+  margin-bottom: -1.5px; }
+.stApp button[data-baseweb="tab"] p, .stApp button[data-baseweb="tab"] span { color: var(--lt-muted) !important; }
+.stApp button[data-baseweb="tab"]:hover { background: #edf2f8 !important; }
+.stApp button[data-baseweb="tab"][aria-selected="true"] { background: var(--lt-surface) !important;
+  border-color: var(--lt-strong) !important; }
+.stApp button[data-baseweb="tab"][aria-selected="true"] p,
+.stApp button[data-baseweb="tab"][aria-selected="true"] span { color: var(--lt-accent-ink) !important;
+  font-weight: 600; }
+/* inputs, selects, dropdown menus, popovers, tooltips */
+.stApp [data-baseweb="select"] > div, .stApp [data-baseweb="input"], .stApp [data-baseweb="base-input"],
+.stApp [data-baseweb="textarea"], .stApp input, .stApp textarea { background: var(--lt-surface) !important;
+  color: var(--lt-ink) !important; border-color: var(--lt-strong) !important; }
+.stApp [data-baseweb="select"] svg { color: var(--lt-ink2) !important; }
+[data-baseweb="popover"] > div, [data-baseweb="popover"] ul, [data-baseweb="menu"],
+[data-testid="stPopoverBody"] { background: var(--lt-surface) !important; color: var(--lt-ink) !important;
+  border: 1px solid var(--lt-line) !important; }
+[data-baseweb="popover"] li, [data-baseweb="popover"] li *, [data-testid="stPopoverBody"] * { color: var(--lt-ink); }
+[data-baseweb="popover"] li:hover, [data-baseweb="popover"] li[aria-selected="true"] {
+  background: var(--lt-accent-soft) !important; }
+[data-testid="stTooltipContent"] { background: #1e293b !important; color: #f8fafc !important; }
+[data-testid="stTooltipContent"] * { color: #f8fafc !important; }
+.stApp [data-baseweb="tag"] { background: var(--lt-accent-soft) !important; border: 1px solid #7dd3fc !important; }
+.stApp [data-baseweb="tag"] span { color: var(--lt-accent-ink) !important; }
+/* sliders, radios, checkboxes, toggles */
+.stApp [data-testid="stSlider"] [data-baseweb="slider"] > div > div:first-child { background: #c3ccd8; }
+.stApp [data-testid="stSliderTickBarMin"], .stApp [data-testid="stSliderTickBarMax"] {
+  color: var(--lt-muted) !important; }
+.stApp label[data-baseweb="radio"]:has(input:not(:checked)) > div:first-child {
+  background: var(--lt-strong) !important; }
+.stApp label[data-baseweb="radio"]:has(input:not(:checked)) > div:first-child > div {
+  background: #ffffff !important; }
+.stApp label[data-baseweb="checkbox"]:has(input:not(:checked)) > span:first-child {
+  background: #ffffff !important; border-color: var(--lt-strong) !important; }
+/* segmented controls (Engine Explorer parts) */
+.stApp [data-testid="stBaseButton-segmented_control"] { background: linear-gradient(#ffffff, #eef2f7) !important;
+  color: var(--lt-ink2) !important; border-color: var(--lt-strong) !important; }
+.stApp [data-testid="stBaseButton-segmented_control"]:hover { background: var(--lt-accent-soft) !important;
+  color: var(--lt-accent-ink) !important; }
+.stApp [data-testid="stBaseButton-segmented_controlActive"] { background: var(--lt-accent-soft) !important;
+  color: var(--lt-accent-ink) !important; border-color: var(--lt-accent) !important; font-weight: 600; }
+.stApp [data-testid="stBaseButton-segmented_control"] *, .stApp [data-testid="stBaseButton-segmented_controlActive"] * {
+  color: inherit !important; }
+/* progress bars: a visible light track */
+.stApp [data-testid="stProgress"] [role="progressbar"] > div > div { background-color: #d5dde7 !important; }
+/* metrics, alerts, chat bubbles, toasts */
+[data-testid="stMetricLabel"], [data-testid="stMetricLabel"] p { color: var(--lt-muted) !important; }
+[data-testid="stMetricValue"] { color: var(--lt-ink) !important; }
+/* delta chips carry the dark theme's pale green / red / grey: darken the text, keep the hue and the light tint */
+[data-testid="stMetricDelta"] > * { filter: brightness(.5) saturate(1.6); }
+[data-testid="stAlertContainer"] { border: 1px solid rgba(15,23,42,.14) !important; }
+[data-testid="stAlertContentInfo"], [data-testid="stAlertContentInfo"] * { color: #0c4a6e !important; }
+[data-testid="stAlertContentSuccess"], [data-testid="stAlertContentSuccess"] * { color: #14532d !important; }
+[data-testid="stAlertContentWarning"], [data-testid="stAlertContentWarning"] * { color: #713f12 !important; }
+[data-testid="stAlertContentError"], [data-testid="stAlertContentError"] * { color: #7f1d1d !important; }
+[data-testid="stChatMessage"] { background: var(--lt-surface) !important; border: 1px solid var(--lt-line)
+  !important; box-shadow: var(--lt-shadow); }
+[data-testid="stToast"] { background: var(--lt-surface) !important; color: var(--lt-ink) !important;
+  border: 1px solid var(--lt-line) !important; }
+/* charts sit on white cards so their edges are clear */
+.stApp [data-testid="stPlotlyChart"] { background: #ffffff; border: 1px solid #d3dbe5; border-radius: 10px;
+  overflow: hidden; }
+</style>
+"""
+
 restore_lab_settings()
-st.markdown(STYLE, unsafe_allow_html=True)
-try:                                   # charts follow Streamlit's light / dark theme
-    plots.set_theme(st.context.theme.type == "dark")
-except Exception:
-    plots.set_theme(False)
+st.markdown(STYLE + (LIGHT_STYLE if ss.light else ""), unsafe_allow_html=True)
+plots.set_theme(not ss.light)       # charts, tables and diagrams follow the top-bar theme switch
 nav_rail()
 top = st.empty()                    # filled after the page runs, so this run's results are already counted
 PAGES[ss.nav]()
