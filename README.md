@@ -35,13 +35,31 @@ LOX  tank → LOX  pump → LOX  mixing valve ───────────�
 | Atmosphere | — | U.S. Standard Atmosphere 1976; fixed altitude or a climb during the burn |
 
 ## Run
+First time only, from the repository folder (creates a `.venv` virtual environment and installs the packages):
+
 ```bash
-python3 -m venv .venv && source .venv/bin/activate   # optional, recommended
-pip install -r requirements.txt
-streamlit run app.py
-python -m pytest -q          # physics, conservation and UI smoke tests
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
 ```
-Works on Python 3.9 and newer. GitHub Actions runs the tests on Python 3.9 and 3.12 for every push and pull request.
+
+Start the app (it opens in your browser at http://localhost:8501; stop it with Ctrl+C):
+
+```bash
+.venv/bin/streamlit run app.py
+```
+
+Run the tests (physics, conservation and UI smoke tests):
+
+```bash
+.venv/bin/python -m pytest -q
+```
+
+On Windows, use `.venv\Scripts\` in place of `.venv/bin/`. If you have activated the environment
+(`source .venv/bin/activate`), plain `streamlit run app.py` and `python -m pytest -q` work too.
+
+Works on Python 3.9 and newer with Streamlit 1.41 or newer (`requirements.txt` installs a recent version). GitHub
+Actions runs the tests on Python 3.9 and 3.12 for every push and pull request, plus one job pinned to the oldest
+supported Streamlit.
 
 ## Using it
 * **Navigation:** a left rail with line icons (Home · Mission Mode · Investigations · Achievements · Full Engine
@@ -79,10 +97,10 @@ Works on Python 3.9 and newer. GitHub Actions runs the tests on Python 3.9 and 3
   out with a hint. All checks use the simulation's own numbers ([game/achievements.py](game/achievements.py)).
 * **Investigations Lab: chart-reading quizzes.** Five experiments (mixture ratio $O/F$, regenerative cooling vs.
   bare wall, channel count/height, expansion ratio $\varepsilon$ vs. altitude, $L^*$ vs. start-up time). Under each
-  chart: a ⭐ "what is the major finding?" question (double points) and follow-up questions about the charts. The
-  first answer counts and each answer explains itself; the full written interpretation unlocks when the quiz is
-  done. Questions are generated from the data, so the right answer always matches the chart. CSV/JSON downloads
-  give the same numbers as `tools/run_investigations.py`.
+  chart: a ⭐ "what is the major finding?" question (double points) and follow-up questions about the charts. Your
+  first answer counts and each answer explains itself; you can peek at the full written interpretation at any time,
+  and it opens automatically when the quiz is done. Questions are generated from the data, so the right answer always
+  matches the chart. CSV/JSON downloads give the same numbers as `tools/run_investigations.py`.
 * **Validation & Benchmarks:** textbook $\gamma = 1.4$ gas-dynamics tables, NASA CEA points and the 1976 standard
   atmosphere with relative errors; a conservation suite over 15 engines; a live solver-tolerance study.
 * **Mid-burn valve event:** in the Full Engine *Valves* tab, throttle both mixing valves part-way through the burn and

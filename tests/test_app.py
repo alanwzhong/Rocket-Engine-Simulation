@@ -1,6 +1,10 @@
 """Smoke tests for the Streamlit UI: every page renders and the main buttons run without an exception."""
+import logging
+import json
 import os
 import sys
+from types import SimpleNamespace
+from unittest.mock import PropertyMock, patch
 
 import pytest
 
@@ -243,3 +247,140 @@ def test_basic_preview_is_labelled_adiabatic_with_wall_loss():
     _ok(at)
     assert any("Adiabatic estimate" in c.value and "excluding" in c.value for c in at.caption)
     assert any(m.label == "Thrust (adiabatic est.)" for m in at.metric)
+
+
+def test_achievements_render_for_light_and_dark_themes():
+    import streamlit as st
+
+    for dark in (False, True):
+        theme = SimpleNamespace(type="dark" if dark else "light")
+        with patch.object(type(st.context), "theme", new_callable=PropertyMock, return_value=theme, create=True):
+            at = _open("Free Play · Basic Lab")
+            at.button(key="fp_go").click().run()
+            at.sidebar.button(key="nav_achievements").click().run()
+            _ok(at)
+            css = at.get("html")[0].body
+            cards = [m.value for m in at.markdown if "ach-card" in m.value]
+            assert any("ach-card unlocked" in c for c in cards)
+            assert any("ach-card locked" in c for c in cards)
+            assert all("#f0fdf4" not in c and "#f8fafc" not in c for c in cards)
+            assert ".ach-card.unlocked" in css and ".ach-card.locked" in css
+            assert "#f0fdf4" not in css and "#f8fafc" not in css
+            if dark:
+                assert "#161b26" in css and "#334155" in css and "#34d399" in css
+
+
+def test_sweep_table_is_compact_and_aligned():
+    import re
+
+    at = _open("Sweep Mode")
+    _ok(at)
+    table = next(h.body for h in at.get("html") if "lab-tbl compact" in h.body)
+    heads = re.findall(r"<th[^>]*>(.*?)</th>", table)
+    assert len(heads) == 1 + len(at.multiselect(key="sw_metrics").value)   # the input + the plotted outputs
+    at.toggle(key="sw_table_all").set_value(True).run()
+    _ok(at)
+    table = next(h.body for h in at.get("html") if "lab-tbl compact" in h.body)
+    heads = re.findall(r"<th[^>]*>(.*?)</th>", table)
+    assert len(heads) > 6 and "Turbine power (kW)" not in heads           # all-zero outputs are left out
+    assert any("Hidden because they are zero" in c.value for c in at.caption)
+    rows = [re.findall(r"<td[^>]*>(.*?)</td>", r) for r in re.findall(r"<tr>(.*?)</tr>", table)[1:]]
+    for j in range(len(heads)):                                          # one number of decimals per column
+        decimals = {len(v.split(".")[1]) if "." in v else 0 for v in (r[j] for r in rows) if v not in ("0", "—")}
+        assert len(decimals) <= 1, (heads[j], decimals)
+
+
+def test_investigations_intro_matches_peekable_explanation():
+    at = _open("Investigations Lab")
+    _ok(at)
+    intro = " ".join(m.value for m in at.markdown)
+    expected = ("Your first answer counts. You can peek at the full explanation at any time. "
+                "It opens automatically when you finish the quiz.")
+    assert expected in intro and "unlocks when you finish" not in intro
+    exps = [c for t in at.tabs for c in t.children.values()
+            if hasattr(c, "proto") and "Full explanation" in getattr(c.proto, "label", "")]
+    assert len(exps) == 5
+    assert all("(finish the quiz first, or peek)" in e.proto.label and not e.proto.expanded for e in exps)
+    assert all(e.children and e.children[0].value.strip() for e in exps)
+
+
+def test_burn_duration_change_renders_settings_without_width_warning():
+    dep_log = logging.getLogger("streamlit.deprecation_util")
+    records = []
+
+    class _Keep(logging.Handler):
+        def emit(self, record):
+            records.append(record.getMessage())
+
+    handler = _Keep()
+    dep_log.addHandler(handler)
+    try:
+        at = _open("Free Play · Basic Lab")
+        at.button(key="fp_go").click().run()
+        at.slider(key="fp_tb").set_value(5.0).run()
+        _ok(at)
+    finally:
+        dep_log.removeHandler(handler)
+
+    assert _notice(at)
+    df = at.dataframe[0].value
+    changed = set(df[df["Changed"]]["Setting (SI units)"])
+    assert {"valve_close_time", "t_end"} <= changed
+    assert not any("use_container_width" in msg for msg in records), records
+
+
+def _animated(at):
+    """Plotly charts on the page that carry animation frames."""
+    return [c for c in at.get("plotly_chart") if json.loads(c.proto.spec).get("frames")]
+
+
+def _frame_ms(chart):
+    spec = json.loads(chart.proto.spec)
+    return spec["layout"]["updatemenus"][0]["buttons"][0]["args"][1]["frame"]["duration"]
+
+
+def test_charts_are_ready_to_play_in_labs_missions_comparison_and_sweep():
+    at = _open("Free Play · Basic Lab")
+    at.button(key="fp_go").click().run()
+    _ok(at)
+    assert not at.get("toggle") or not [t for t in at.get("toggle") if "Play" in t.label]   # no extra switch
+    lab = _animated(at)
+    assert len(lab) >= 6                                    # every "Over time" chart + steady vs transient
+    assert at.session_state["spd_fp_hist"] == 0.25 and at.session_state["spd_fp_svt"] == 0.25
+
+    at.sidebar.button(key="nav_" + _slug("Mission Mode")).click().run()
+    at.button(key="attempt_booster").click().run()
+    _ok(at)
+    assert len(_animated(at)) >= 5
+
+    at.button(key="ms_booster_save").click().run()
+    at.slider(key="ms_boostermdot").set_value(7.0).run()
+    at.button(key="attempt_booster").click().run()
+    at.button(key="ms_booster_save").click().run()
+    at.sidebar.button(key="nav_" + _slug("Comparison Mode")).click().run()
+    _ok(at)
+    assert len(_animated(at)) == 6
+
+    at.sidebar.button(key="nav_" + _slug("Sweep Mode")).click().run()
+    _ok(at)
+    spec = json.loads(_animated(at)[0].proto.spec)
+    assert len(spec["frames"]) == at.slider(key="sw_n").value           # one frame per operating point
+
+
+def test_playback_speed_is_set_per_page_and_tab_and_remembered():
+    at = _open("Free Play · Basic Lab")
+    at.button(key="fp_go").click().run()
+    slow = _frame_ms(_animated(at)[0])
+    at.radio(key="spd_fp_hist").set_value(1.0).run()             # "Over time" tab of the Basic Lab
+    _ok(at)
+    fast = _frame_ms(_animated(at)[0])
+    assert fast < slow
+    assert at.session_state["spd_fp_svt"] == 0.25              # other tab keeps its own speed
+
+    at.sidebar.button(key="nav_" + _slug("Free Play · Full Engine Lab")).click().run()
+    at.button(key="fe_go").click().run()
+    _ok(at)
+    assert at.session_state["spd_fe_hist"] == 0.25             # other page keeps its own speed
+    at.sidebar.button(key="nav_" + _slug("Free Play · Basic Lab")).click().run()
+    _ok(at)
+    assert at.session_state["spd_fp_hist"] == 1.0              # remembered after navigating away

@@ -7,6 +7,7 @@ UI layer only. All thermodynamics lives in core/; missions in game/; drawings in
 from __future__ import annotations
 
 import html
+import inspect
 import json
 from dataclasses import fields, is_dataclass, replace
 from datetime import datetime
@@ -226,6 +227,15 @@ def _table_css(dark: bool) -> str:
         f".lab-tbl td.num{{text-align:right;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;"
         f"font-size:0.83rem;white-space:nowrap;}}"
         f".lab-tbl td.status{{text-align:center;white-space:nowrap;}}"
+        f".lab-tbl-wrap.compact{{width:fit-content;max-width:100%;}}"
+        f".lab-tbl.compact{{width:auto;}}"
+        f".lab-tbl.compact tbody td{{padding:4px 16px;white-space:nowrap;font-size:0.95rem;line-height:1.3;}}"
+        f".lab-tbl.compact td.num{{font-family:inherit;font-variant-numeric:tabular-nums;font-size:0.95rem;}}"
+        f".lab-tbl.compact thead th{{padding:8px 16px;min-width:4.5rem;max-width:8.5rem;white-space:normal;"
+        f"vertical-align:bottom;font-size:0.82rem;line-height:1.25;letter-spacing:normal;text-wrap:balance;}}"
+        f".lab-tbl.compact th:first-child,.lab-tbl.compact td:first-child{{position:sticky;left:0;"
+        f"background:{hdr_bg};box-shadow:inset -1px 0 {border};font-weight:600;}}"
+        f".lab-tbl.compact th:first-child{{z-index:2;min-width:8rem;max-width:11rem;}}"
         f".lab-badge{{display:inline-flex;align-items:center;gap:6px;padding:2px 10px;border-radius:999px;"
         f"font-size:0.76rem;font-weight:600;letter-spacing:0.02em;line-height:1.4;}}"
         f".lab-badge.pass{{background:{p_bg};color:{p_ink};border:1px solid {p_bd};}}"
@@ -235,8 +245,24 @@ def _table_css(dark: bool) -> str:
     )
 
 
+def _column_decimals(col) -> int | None:
+    """One number of decimals for a whole numeric column, so its values line up (None: use the cell format)."""
+    x = pd.to_numeric(col, errors="coerce").to_numpy(dtype=float)
+    x = x[np.isfinite(x) & (x != 0)]
+    if not len(x):
+        return None
+    big = float(np.abs(x).max())
+    if big >= 1e6 or big < 1e-3:
+        return None
+    want = 1 if big >= 100 else 2 if big >= 10 else 3 if big >= 1 else 2 - int(np.floor(np.log10(big)))
+    for d in range(want + 1):                   # fewer decimals when the values need fewer (30, 35, 40 ...)
+        if np.allclose(np.round(x, d), x, rtol=0, atol=1e-9):
+            return d
+    return want
+
+
 def render_table(data, *, status_cols=("Pass", "Status"), status_labels=("Pass", "Fail"),
-                 index_label: str | None = None, num_cols=(), max_height: int | None = None):
+                 index_label: str | None = None, num_cols=(), max_height: int | None = None, compact=False):
     """Render a light/dark-aware HTML dashboard table with status pills instead of default checkmarks."""
     df = data.copy() if isinstance(data, pd.DataFrame) else pd.DataFrame(data)
     if df.empty:
@@ -256,6 +282,7 @@ def render_table(data, *, status_cols=("Pass", "Status"), status_labels=("Pass",
         cls = "status" if c in status_cols else ("num" if c in num_set else "")
         disp = html.escape(plots._label(str(c)))
         ths.append(f"<th class='{cls}'>{disp}</th>" if cls else f"<th>{disp}</th>")
+    col_dec = {c: _column_decimals(df[c]) for c in num_set if c in df} if compact else {}
     rows_html = []
     for _, row in df.iterrows():
         tds = []
@@ -268,15 +295,19 @@ def render_table(data, *, status_cols=("Pass", "Status"), status_labels=("Pass",
                 cell = f"<span class='lab-badge {scls}'><span class='lab-dot'></span>{slabel}</span>"
                 tds.append(f"<td class='status'>{cell}</td>")
             else:
-                text = html.escape(_fmt_table_cell(val, str(c)))
+                d = col_dec.get(c)
+                if d is not None and isinstance(val, (int, float, np.integer, np.floating)) and np.isfinite(val):
+                    text = "0" if val == 0 else f"{float(val):.{d}f}"
+                else:
+                    text = html.escape(_fmt_table_cell(val, str(c)))
                 ccls = "num" if c in num_set else ("key" if idx == 0 else "")
                 tds.append(f"<td class='{ccls}'>{text}</td>" if ccls else f"<td>{text}</td>")
         rows_html.append(f"<tr>{''.join(tds)}</tr>")
     scroll_style = f" style='max-height:{int(max_height)}px;'" if max_height else ""
     body = (
         f"{_table_css(plots.DARK)}"
-        f"<div class='lab-tbl-wrap'><div class='lab-tbl-scroll'{scroll_style}>"
-        f"<table class='lab-tbl'><thead><tr>{''.join(ths)}</tr></thead>"
+        f"<div class='lab-tbl-wrap{' compact' if compact else ''}'><div class='lab-tbl-scroll'{scroll_style}>"
+        f"<table class='lab-tbl{' compact' if compact else ''}'><thead><tr>{''.join(ths)}</tr></thead>"
         f"<tbody>{''.join(rows_html)}</tbody></table></div></div>"
     )
     st.html(body)
@@ -573,11 +604,11 @@ def downloads(res, key):
         st.caption("Opens in Excel, MATLAB, or pandas (pd.read_csv). Columns carry their units.")
 
 
-def climb_section(res, key):
+def climb_section(res, key, speed=1.0):
     if not getattr(res.config, "climb", None):
         return
     st.markdown("#### Climb through the atmosphere")
-    st.plotly_chart(plots.climb_history(res), theme=None, key=key + "_climb")
+    st.plotly_chart(plots.add_playback(plots.climb_history(res), speed=speed), theme=None, key=key + "_climb")
     st.caption("A fixed nozzle is only ideally expanded at one altitude (where pe = pa). Below it the nozzle is "
                "over-expanded and the exit flow is squeezed by oblique shocks; if pe falls under ~0.4·pa the flow "
                "would separate from the wall. Above it the nozzle is under-expanded and Isp keeps rising as pa drops.")
@@ -599,7 +630,9 @@ def steady_section(res, key):
         else:
             st.info("Steady-flow analysis finds no operating point for these settings (no flow).")
         return
-    st.plotly_chart(plots.steady_vs_transient(res, sp), theme=None, key=key + "_svt")
+    speed = playback_speed(key + "_svt")
+    st.plotly_chart(plots.add_playback(plots.steady_vs_transient(res, sp), speed=speed), theme=None,
+                    key=key + "_svt")
     fmt = lambda v: "—" if v is None else f"{v:.3g}" if abs(v) < 1 else f"{v:,.2f}"
     render_table([{k: (fmt(v) if not isinstance(v, str) else v) for k, v in r.items()} for r in rows])
     t_s = performance.settling_time(res, sp["p_c"])
@@ -638,13 +671,33 @@ def warnings_box(res):
                 st.warning(w)
 
 
+def playback_speed(key, sweep=False):
+    """
+    Playback speed for the charts of one page section (its own setting, remembered across pages).
+
+    Time charts: 1× = real time. Sweeps: 1× = one operating point every plots.SWEEP_POINT_MS ms.
+    """
+    k = "spd_" + key
+    ss.setdefault("_ctl_keys", set()).add(k)           # survive navigation like the lab controls
+    default = 1.0 if sweep else 0.25
+    helptext = (f"How fast ▶ Play steps through the sweep: 1× = one operating point every "
+                f"{plots.SWEEP_POINT_MS} ms." if sweep else
+                "How fast ▶ Play runs through the burn: 1× = real time, 0.1× = ten times slower (good for the "
+                "start-up, which takes only tens of milliseconds).")
+    return st.radio(":material/speed: Playback speed", plots.PLAY_SPEEDS, index=plots.PLAY_SPEEDS.index(default),
+                    key=k, horizontal=True, format_func=lambda v: f"{v:g}×", help=helptext)
+
+
 def history_tabs(tabs, key):
-    """Single-topic time charts, one per tab, each with a 'what to look for' line."""
+    """Single-topic time charts, one per tab, each with a 'what to look for' line and ▶ Play under the chart."""
     labels = [t[0] for t in tabs]
+    speed = playback_speed(key + "_hist")
     for (label, fig, look), tab in zip(tabs, st.tabs(labels)):
         with tab:
             st.caption(":material/visibility: **What to look for:** " + look)
+            plots.add_playback(fig, speed=speed)
             st.plotly_chart(fig, theme=None, key=f"{key}_h_{label}")
+    return speed
 
 
 def show_basic(res, key="basic"):
@@ -664,8 +717,7 @@ def show_basic(res, key="basic"):
     with t_view:
         scene(res, key)
     with t_hist:
-        history_tabs(plots.basic_tabs(res), key)
-        climb_section(res, key)
+        climb_section(res, key, history_tabs(plots.basic_tabs(res), key))
 
     with t_inst:
         @fragment
@@ -712,8 +764,7 @@ def show_full(res, key="full"):
     with t_view:
         scene(res, key)
     with t_hist:
-        history_tabs(plots.engine_tabs(res), key)
-        climb_section(res, key)
+        climb_section(res, key, history_tabs(plots.engine_tabs(res), key))
 
     with t_inst:
         @fragment
@@ -800,8 +851,9 @@ def power_section(res, key):
         return
     k = res.steady_index()
     st.markdown("#### Turbopump power balance")
+    speed = playback_speed(key + "_pwr")
     a, b = st.columns([3, 2])
-    a.plotly_chart(plots.power_balance_history(res), theme=None, key=key + "_pwr")
+    a.plotly_chart(plots.add_playback(plots.power_balance_history(res), speed=speed), theme=None, key=key + "_pwr")
     b.latex(r"\dot W_{turbine} = \eta_t\,\dot m_t\,c_p T_{in}\left[1-PR^{-(\gamma-1)/\gamma}\right]")
     b.latex(r"\eta_m \dot W_{turbine} = \dot W_{pumps} = \sum \dot m\,\Delta p / (\rho\,\eta_p)")
     if cfg.turbopump.cycle == "gas_generator":
@@ -906,6 +958,12 @@ def run_settings_table(run_cfg, now_cfg):
     return pd.DataFrame(rows)
 
 
+def _df_full_width() -> dict[str, str | bool]:
+    """Full-width st.dataframe kwargs without triggering 1.50 width deprecation on 1.41+."""
+    p = inspect.signature(st.dataframe).parameters.get("use_container_width")
+    return {"width": "stretch"} if p is None or p.default is None else {"use_container_width": True}
+
+
 def results_header(res, cfg, key, button):
     """Save action for the displayed run, plus a "Previous run" notice when the controls no longer match it."""
     stale = cfg != res.config
@@ -916,7 +974,7 @@ def results_header(res, cfg, key, button):
                       f"last ran, not the controls above. Press **{button}** to update them.",
                       icon=":material/history:")
         with right.expander("Settings that produced these results", icon=":material/list_alt:"):
-            st.dataframe(run_settings_table(res.config, cfg), hide_index=True, use_container_width=True)
+            st.dataframe(run_settings_table(res.config, cfg), hide_index=True, **_df_full_width())
     return stale
 
 
@@ -1120,33 +1178,46 @@ def announce_new_badges():
 
 
 def _badge_card(a, info):
-    """One achievement tile: full colour once unlocked, greyed with a hint while locked."""
+    """One achievement tile: full colour once unlocked, muted with a hint while locked."""
+    icon = html.escape(a.icon)
+    title = html.escape(a.title)
     if info:
-        body = (f"<div style='font-size:2.2rem;line-height:1'>{a.icon}</div>"
-                f"<div style='font-weight:700;margin-top:6px'>{a.title}</div>"
-                f"<div style='font-size:0.85rem;color:#475569'>{a.description}</div>"
-                f"<div style='font-size:0.75rem;color:#16a34a;margin-top:6px'>✔ unlocked {info['when']} · "
-                f"{info['where']}</div>")
-        style = "border:2px solid #22c55e;background:#f0fdf4"
+        when = html.escape(info["when"])
+        where = html.escape(info["where"])
+        desc = html.escape(a.description)
+        body = (f"<div class='ach-icon'>{icon}</div>"
+                f"<div class='ach-title'>{title}</div>"
+                f"<div class='ach-desc'>{desc}</div>"
+                f"<div class='ach-meta'>&#x2714; unlocked {when} &middot; {where}</div>")
+        cls = "unlocked"
     else:
-        body = (f"<div style='font-size:2.2rem;line-height:1;filter:grayscale(1);opacity:0.35'>{a.icon}</div>"
-                f"<div style='font-weight:700;margin-top:6px;color:#64748b'>{a.title} <span style='font-weight:400;font-size:0.75rem'>· locked</span></div>"
-                f"<div style='font-size:0.85rem;color:#64748b'>How: {a.hint}</div>")
-        style = "border:2px dashed #cbd5e1;background:#f8fafc"
-    st.markdown(f"<div style='{style};border-radius:14px;padding:14px;min-height:150px;margin-bottom:12px'>"
-                f"{body}</div>", unsafe_allow_html=True)
+        hint = html.escape(a.hint)
+        body = (f"<div class='ach-icon'>{icon}</div>"
+                f"<div class='ach-title'>{title} <span class='ach-tag'>&middot; locked</span></div>"
+                f"<div class='ach-hint'>How: {hint}</div>")
+        cls = "locked"
+    st.markdown(f"<div class='ach-card {cls}'>{body}</div>", unsafe_allow_html=True)
 
 
-def _achievement_tab_css(dark: bool) -> str:
-    """Large outlined card-style CSS scoped to the Achievements category tabs."""
+def _achievement_css(dark: bool) -> str:
+    """Theme-aware CSS for the Achievements category tabs and badge cards."""
     if dark:
-        bg, border, ink, shadow = "#161b26", "#334155", "#cbd5e1", "none"
-        h_bg, h_border = "#1e2536", "#64748b"
-        a_bg, a_border, a_ink, ring = "rgba(14,165,233,0.18)", "#38bdf8", "#f0f9ff", "rgba(56,189,248,0.22)"
+        tab_bg, tab_bd, tab_ink, shadow = "#161b26", "#334155", "#cbd5e1", "none"
+        tab_hbg, tab_hbd = "#1e2536", "#64748b"
+        tab_abg, tab_abd, tab_aink, ring = "rgba(14,165,233,0.18)", "#38bdf8", "#f0f9ff", "rgba(56,189,248,0.22)"
+        u_bg, u_bd = "rgba(16,185,129,0.14)", "rgba(52,211,153,0.55)"
+        u_ink, u_desc, desc_op, u_meta = "#f1f5f9", "#cbd5e1", "1", "#34d399"
+        l_bg, l_bd = "#161b26", "#334155"
+        l_title, l_hint, hint_op = "#cbd5e1", "#94a3b8", "1"
     else:
-        bg, border, ink, shadow = "#f8fafc", "#cbd5e1", "#1e293b", "0 1px 2px rgba(15,23,42,0.05)"
-        h_bg, h_border = "#f1f5f9", "#64748b"
-        a_bg, a_border, a_ink, ring = "#eff6ff", "#0284c7", "#0369a1", "rgba(2,132,199,0.16)"
+        tab_bg, tab_bd, tab_ink = "rgba(148,163,184,0.08)", "rgba(100,116,139,0.35)", "inherit"
+        shadow = "0 1px 2px rgba(15,23,42,0.05)"
+        tab_hbg, tab_hbd = "rgba(148,163,184,0.16)", "#64748b"
+        tab_abg, tab_abd, tab_aink, ring = "rgba(2,132,199,0.10)", "#0284c7", "#0284c7", "rgba(2,132,199,0.16)"
+        u_bg, u_bd = "rgba(34,197,94,0.10)", "#22c55e"
+        u_ink, u_desc, desc_op, u_meta = "inherit", "inherit", "0.78", "#15803d"
+        l_bg, l_bd = "rgba(148,163,184,0.08)", "rgba(100,116,139,0.38)"
+        l_title, l_hint, hint_op = "inherit", "inherit", "0.70"
     s = ".st-key-ach_tabs"
     return (
         f"<style>"
@@ -1154,15 +1225,27 @@ def _achievement_tab_css(dark: bool) -> str:
         f"border-bottom:none !important;}}"
         f"{s} [data-baseweb='tab-highlight'],{s} [data-baseweb='tab-border']{{display:none !important;}}"
         f"{s} button[data-baseweb='tab']{{flex:1 1 200px;min-height:3.4rem;padding:0.75rem 1.25rem;"
-        f"border-radius:12px;border:1.5px solid {border} !important;background:{bg} !important;"
-        f"color:{ink} !important;justify-content:center;box-shadow:{shadow};"
+        f"border-radius:12px;border:1.5px solid {tab_bd} !important;background:{tab_bg} !important;"
+        f"color:{tab_ink} !important;justify-content:center;box-shadow:{shadow};"
         f"transition:border-color .12s ease,background-color .12s ease,box-shadow .12s ease;}}"
         f"{s} button[data-baseweb='tab'] p,{s} button[data-baseweb='tab'] span"
         f"{{font-size:1.04rem !important;font-weight:600 !important;line-height:1.3 !important;margin:0 !important;}}"
-        f"{s} button[data-baseweb='tab']:hover{{border-color:{h_border} !important;"
-        f"background:{h_bg} !important;color:{a_ink} !important;}}"
-        f"{s} button[data-baseweb='tab'][aria-selected='true']{{border:2px solid {a_border} !important;"
-        f"background:{a_bg} !important;color:{a_ink} !important;box-shadow:0 0 0 3px {ring};}}"
+        f"{s} button[data-baseweb='tab']:hover{{border-color:{tab_hbd} !important;"
+        f"background:{tab_hbg} !important;color:{tab_aink} !important;}}"
+        f"{s} button[data-baseweb='tab'][aria-selected='true']{{border:2px solid {tab_abd} !important;"
+        f"background:{tab_abg} !important;color:{tab_aink} !important;box-shadow:0 0 0 3px {ring};}}"
+        f"{s} .ach-card{{border-radius:14px;padding:15px;min-height:158px;margin-bottom:12px;"
+        f"display:flex;flex-direction:column;color:{u_ink};}}"
+        f"{s} .ach-card.unlocked{{border:2px solid {u_bd};background:{u_bg};}}"
+        f"{s} .ach-card.locked{{border:2px dashed {l_bd};background:{l_bg};color:{l_title};}}"
+        f"{s} .ach-icon{{font-size:2.1rem;line-height:1;}}"
+        f"{s} .ach-card.locked .ach-icon{{filter:grayscale(1);opacity:0.42;}}"
+        f"{s} .ach-title{{font-weight:700;margin-top:8px;line-height:1.3;}}"
+        f"{s} .ach-card.locked .ach-title{{opacity:0.74;}}"
+        f"{s} .ach-tag{{font-weight:400;font-size:0.75rem;opacity:0.8;}}"
+        f"{s} .ach-desc{{font-size:0.85rem;line-height:1.4;margin-top:4px;color:{u_desc};opacity:{desc_op};}}"
+        f"{s} .ach-hint{{font-size:0.85rem;line-height:1.4;margin-top:4px;color:{l_hint};opacity:{hint_op};}}"
+        f"{s} .ach-meta{{font-size:0.76rem;font-weight:600;color:{u_meta};margin-top:auto;padding-top:10px;}}"
         f"</style>"
     )
 
@@ -1180,7 +1263,7 @@ def page_achievements():
                "Mode attempt. Mission, quiz and lab badges come from your progress. Achievements last for this "
                "browser session.")
     show = st.radio("Show", ["All", "Unlocked", "Locked"], horizontal=True, key="ach_filter")
-    st.html(_achievement_tab_css(plots.DARK))
+    st.html(_achievement_css(plots.DARK))
     cat_icons = {
         ach.FREE: ":material/local_fire_department:",
         ach.MISSIONS: ":material/flag:",
@@ -1288,12 +1371,30 @@ def page_sweep():
     if metrics:
         limits = {"Max wall temperature [K]": (cfg.jacket.T_wall_limit, "wall limit"),
                   "Fuel out of jacket [K]": (cfg.propellant.fuel.T_limit, "fuel limit")}
-        st.plotly_chart(plots.sweep_figure(rows, param, metrics, limits), theme=None, key="sw_fig")
+        speed = playback_speed("sw", sweep=True)
+        st.caption("▶ Play grows the curves one operating point at a time as the input increases (each point is a "
+                   "steady state, so the slider is the input, not time).")
+        fig = plots.sweep_figure(rows, param, metrics, limits)
+        plots.add_playback(fig, values=[r[param] for r in rows], frame_ms=plots.SWEEP_POINT_MS, speed=speed,
+                           prefix=plots._label(param) + " = ", fmt="{:g}")
+        st.plotly_chart(fig, theme=None, key="sw_fig")
     bad = [r[param] for r in rows if not r["Channels fit"]]
     if bad:
         st.warning(f"Cooling channels do not fit around the throat at {param} = {', '.join(f'{v:g}' for v in bad)}.")
     df = export.rows_frame(rows)
-    render_table(df)
+    # columns that are zero or empty at every point (e.g. turbine power with no turbopump) only add width
+    unused = [c for c in df.columns if c != param and pd.api.types.is_numeric_dtype(df[c])
+              and not pd.api.types.is_bool_dtype(df[c]) and not df[c].fillna(0).astype(float).any()]
+    h1, h2 = st.columns([3, 2], vertical_alignment="bottom")
+    h1.markdown(f"**Results** · {len(df)} operating points")
+    show_all = h2.toggle("Show every output", key="sw_table_all",
+                         help="Off: the input and the outputs picked under Plot. On: every output (the CSV always "
+                              "has all of them).")
+    shown = [c for c in df.columns if c not in unused] if show_all else [param, *metrics]
+    render_table(df[shown], compact=True)
+    if show_all and unused:
+        st.caption("Hidden because they are zero for this engine at every point: " + ", ".join(
+            plots._label(c) for c in unused) + ".")
     st.download_button("Download sweep (CSV)", export.to_csv(df), file_name="sweep.csv", mime="text/csv",
                        key="sw_dl")
     st.caption("Report ideas: O/F sweep (LOX valve) for peak Isp vs peak flame temperature · channel count or "
@@ -1436,7 +1537,8 @@ def page_investigations():
     a, b = st.columns([3, 1])
     a.markdown("Five experiments, each changing one thing about the default engine (LOX/methane, 62 mm throat, "
                "ε = 6, L* = 1.1 m). **Study the charts, then answer the quiz below them.** The ★ question asks for "
-               "the major finding. Your first answer counts. The full explanation unlocks when you finish.")
+               "the major finding. Your first answer counts. You can peek at the full explanation at any time. It "
+               "opens automatically when you finish the quiz.")
     b.metric("Your quiz score", f"{got} / {possible}")
     names = list(investigations.INVESTIGATIONS)
     qsets = _all_questions()
@@ -1983,7 +2085,7 @@ def top_bar(box):
             if recent:
                 for k in recent:
                     a = ach.BY_KEY[k]
-                    st.markdown(f"{a.icon} **{a.title}** <span style='color:#64748b;font-size:.8rem'>· "
+                    st.markdown(f"{a.icon} **{a.title}** <span style='opacity:.72;font-size:.8rem'>· "
                                 f"{got_badges[k]['where']}</span>", unsafe_allow_html=True)
             else:
                 st.caption("No badges yet: run any simulation to earn your first.")

@@ -112,6 +112,126 @@ def simple_chart(x, series, title, y_title, x_title="Time (s)", height=360, hlin
     return fig
 
 
+# --------------------------------------------------------------------------------------------
+# Playback: reveal every curve progressively along its x axis (time, or the swept input)
+# --------------------------------------------------------------------------------------------
+PLAY_POINTS = 110   # max points per curve inside the animation frames (the still chart keeps every point)
+PLAY_SPEEDS = (0.1, 0.25, 0.5, 1.0, 2.0)   # time charts: 1 = real time; sweeps: 1 = SWEEP_POINT_MS per point
+SWEEP_POINT_MS = 300
+MIN_FRAME_MS = 20   # browsers cannot draw frames much faster than this
+
+
+def _shape_points(x, y, n):
+    """
+    Indices of about n points that keep a curve's shape: spaced evenly along its length on the (normalised) chart,
+    so a fast start-up or shutdown keeps its detail while flat stretches need only a few points.
+    """
+    if len(x) <= n:
+        return np.arange(len(x))
+    yy = np.where(np.isfinite(y), y, np.nanmean(y) if np.isfinite(y).any() else 0.0)
+    sx = (np.nanmax(x) - np.nanmin(x)) or 1.0
+    sy = (np.nanmax(yy) - np.nanmin(yy)) or 1.0
+    seg = np.hypot(np.diff(x) / sx, np.diff(yy) / sy) + 0.25 / len(x)   # small floor keeps some points in time
+    s = np.r_[0.0, np.cumsum(seg)]
+    idx = np.searchsorted(s, np.linspace(0.0, s[-1], n))
+    return np.unique(np.r_[0, idx.clip(0, len(x) - 1), len(x) - 1])
+
+
+def _axis_key(ref, letter):
+    """'x2' -> 'xaxis2' (layout key of a trace's axis)."""
+    return f"{letter}axis{(ref or letter)[1:]}"
+
+
+def add_playback(fig, values=None, n_frames=None, frame_ms=None, speed=1.0, prefix="t = ", fmt="{:.2f} s"):
+    """
+    Add Play / Resume / Pause buttons and a slider that draw the curves up to a moving x.
+
+    Timing: `frame_ms` per frame if given (divided by `speed`); otherwise real time on the x axis (seconds)
+    divided by `speed`, so speed 1 plays a 2.75 s burn in 2.75 s and 0.25 in 11 s.
+
+    Every scatter trace with more than two points is animated; short traces (reference lines) stay as they are.
+    `values`: the x positions of the frames (default: `n_frames` evenly spaced over the data). The figure opens
+    at the last frame, so before anyone presses Play it looks exactly like the still chart.
+    """
+    anim = [i for i, tr in enumerate(fig.data)
+            if tr.type == "scatter" and tr.x is not None and tr.y is not None and len(tr.x) > 2]
+    if not anim:
+        return fig
+    data = {}
+    for i in anim:
+        x = np.asarray(fig.data[i].x, dtype=float)
+        y = np.asarray([np.nan if v is None else v for v in fig.data[i].y], dtype=float)
+        keep = _shape_points(x, y, PLAY_POINTS)
+        data[i] = (x[keep].astype(np.float32), y[keep].astype(np.float32))   # float32 halves the payload
+    x_all = np.concatenate([d[0] for d in data.values()])
+    x_lo, x_hi = float(np.nanmin(x_all)), float(np.nanmax(x_all))
+    speed = max(float(speed or 1.0), 1e-3)
+    if values is None:
+        if n_frames is None:                         # about one frame every 60 ms of playback, 40 to 120 frames
+            n_frames = int(np.clip((x_hi - x_lo) * 1000.0 / speed / 60.0, 40, 120))
+        values = np.linspace(x_lo, x_hi, n_frames)
+    else:
+        values = np.asarray(sorted(set(values)), float)
+
+    # fixed axis ranges, or the axes would rescale as the curves grow; one time cursor per subplot
+    pairs = {}
+    for i in anim:
+        pairs.setdefault((fig.data[i].xaxis or "x", fig.data[i].yaxis or "y"), []).append(i)
+    cursors = []
+    for (xa, ya), idx in pairs.items():
+        xl, yl = fig.layout[_axis_key(xa, "x")], fig.layout[_axis_key(ya, "y")]
+        if xl.range is None:
+            xs = np.concatenate([data[i][0] for i in idx])
+            lo, hi = float(np.nanmin(xs)), float(np.nanmax(xs))
+            pad = 0.02 * (hi - lo) if any("markers" in (fig.data[i].mode or "") for i in idx) else 0.0
+            xl.range = [lo - pad, hi + pad]
+        if yl.range is None:
+            ys = np.concatenate([data[i][1] for i in idx])
+            ys = ys[np.isfinite(ys)]
+            lo, hi = (float(ys.min()), float(ys.max())) if len(ys) else (0.0, 1.0)
+            pad = (hi - lo) or max(abs(hi), 1.0)
+            yl.range = [lo - 0.06 * pad, hi + 0.1 * pad]
+        fig.add_trace(go.Scatter(x=[x_hi, x_hi], y=list(yl.range), mode="lines", xaxis=xa, yaxis=ya,
+                                 line=dict(color=NEUTRAL_LINE, width=1.5, dash="dot"), hoverinfo="skip",
+                                 showlegend=False, name="time cursor"))
+        cursors.append((len(fig.data) - 1, list(yl.range)))
+
+    frames = []
+    for k, v in enumerate(values):
+        if k == len(values) - 1:            # the last frame restores every point, exactly like the still chart
+            traces = [go.Scatter(x=fig.data[i].x, y=fig.data[i].y) for i in anim]
+        else:
+            tol = 1e-6 * max(1.0, abs(v))                  # float32 rounding must not drop the point at v
+            traces = [go.Scatter(x=data[i][0][data[i][0] <= v + tol], y=data[i][1][data[i][0] <= v + tol])
+                      for i in anim]
+        traces += [go.Scatter(x=[v, v], y=yr) for _, yr in cursors]
+        frames.append(go.Frame(data=traces, traces=anim + [c for c, _ in cursors], name=str(k)))
+    fig.frames = frames
+    still = dict(mode="immediate", frame=dict(duration=0, redraw=False), transition=dict(duration=0))
+    if frame_ms is None:
+        frame_ms = (x_hi - x_lo) * 1000.0 / max(len(values) - 1, 1)
+    frame_ms = max(MIN_FRAME_MS, frame_ms / speed)
+    run = dict(frame=dict(duration=frame_ms, redraw=False), transition=dict(duration=0))
+    names = [f.name for f in frames]
+    fig.update_layout(
+        updatemenus=[dict(type="buttons", direction="left", showactive=False, x=0.0, y=0.0, xanchor="left",
+                          yanchor="top", pad=dict(t=74, r=10), font=dict(size=13),
+                          buttons=[dict(label="▶ Play", method="animate",
+                                        args=[names, dict(run, mode="immediate", fromcurrent=False)]),
+                                   dict(label="⏵ Resume", method="animate",
+                                        args=[None, dict(run, mode="immediate", fromcurrent=True)]),
+                                   dict(label="❚❚ Pause", method="animate", args=[[None], still])])],
+        sliders=[dict(active=len(frames) - 1, x=0.36, len=0.64, y=0.0, yanchor="top", pad=dict(t=64, b=0),
+                      currentvalue=dict(prefix=prefix, xanchor="right",
+                                        font=dict(size=14, color="#e2e8f0" if DARK else "#1e293b")),
+                      font=dict(size=11, color="rgba(0,0,0,0)"), ticklen=0,   # labels only in currentvalue
+                      steps=[dict(method="animate", label=fmt.format(v), args=[[f.name], still])
+                             for v, f in zip(values, frames)])],
+        height=(fig.layout.height or 360) + 95,
+        margin=dict(b=(fig.layout.margin.b or 50) + 95))
+    return fig
+
+
 def _burn_window(r):
     """Shaded 'valves open' band for time charts."""
     c = r.config

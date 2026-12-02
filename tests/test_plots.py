@@ -18,7 +18,7 @@ from core.gas import GASES, RP1_PRODUCTS
 from core.nozzle import NozzleGeometry
 from core.transient import EngineConfig, simulate
 from core.turbopump import Turbopump, delivered_power
-from viz import explorer, plots, scene3d
+from viz import diagram, explorer, plots, scene3d
 
 
 def _short_cfg(**kw):
@@ -179,4 +179,55 @@ def test_scene_player_owns_playback():
     js_labels = json.loads(re.search(r"LABELS = (\[.*?\]), FRAME_MS", page).group(1))
     assert js_names == names and js_labels == labels
     assert "r !== run" in page and "r === run" in page                  # a stale frame callback cannot loop twice
+
+
+
+# ---------------------------------------------------------------- chart playback through time
+def test_add_playback_reveals_curves_and_opens_on_the_full_chart():
+    res = simulate_engine(_short_cfg())
+    fig = plots.engine_tabs(res)[0][1]
+    full_x = np.asarray(fig.data[0].x, dtype=float)
+    n_before = len(fig.data)
+    plots.add_playback(fig, n_frames=20)
+    assert len(fig.frames) == 20
+    assert len(fig.data) == n_before + 1                                 # one time cursor for the single subplot
+    sizes = [len(f.data[0].x) for f in fig.frames]
+    assert sizes == sorted(sizes) and sizes[0] < sizes[-1]                # curves only grow
+    assert np.allclose(np.asarray(fig.frames[-1].data[0].x, dtype=float), full_x)   # last frame = still chart
+    assert fig.layout.sliders[0].active == len(fig.frames) - 1          # opens on the full chart
+    assert fig.layout.xaxis.range is not None and fig.layout.yaxis.range is not None
+    labels = [b.label for b in fig.layout.updatemenus[0].buttons]
+    assert any("Play" in b for b in labels) and any("Pause" in b for b in labels) and any("Resume" in b for b in labels)
+    resume = next(b for b in fig.layout.updatemenus[0].buttons if "Resume" in b.label)
+    assert resume.args[1]["fromcurrent"] is True
+
+
+def test_add_playback_on_sweep_subplots_steps_point_by_point():
+    rows = [{"LOX [%]": v, "Isp [s]": 200.0 + v, "Thrust [kN]": v / 5} for v in range(30, 101, 10)]
+    fig = plots.sweep_figure(rows, "LOX [%]", ["Isp [s]", "Thrust [kN]"])
+    plots.add_playback(fig, values=[r["LOX [%]"] for r in rows], fmt="{:g}")
+    assert len(fig.frames) == len(rows)
+    assert [len(f.data[0].x) for f in fig.frames] == list(range(1, len(rows) + 1))
+    assert sum(t.name == "time cursor" for t in fig.data) == 2           # one cursor per subplot
+
+
+# ---------------------------------------------------------------- inspect-an-instant schematic
+def test_schematic_draws_component_shapes_that_follow_the_instant():
+    res = simulate_engine(_short_cfg())
+    k_on, k_off = res.steady_index(), len(res.t) - 1
+    on, off = diagram.full_schematic(res, k_on), diagram.full_schematic(res, k_off)
+    assert not [s for s in on.layout.shapes if s.type == "rect"]           # real outlines, not boxes
+    assert sum(s.type == "circle" for s in on.layout.shapes) == 2          # the two pump volutes
+    assert on.layout.yaxis.scaleanchor == "x"                              # equal scale keeps shapes true
+    dashed = [s for s in on.layout.shapes if s.line.dash == "dash"]
+    assert len(dashed) >= 3                                                # tanks + chamber: transient CVs
+    fills = lambda f: {s.fillcolor for s in f.layout.shapes}
+    assert diagram.FLAME in fills(on) and diagram.FLAME not in fills(off)  # flame and plume only while firing
+    assert "#c7f0d8" in fills(on) and "#f6c6c6" in fills(off)             # valves open, then closed
+    text = " ".join(a.text for a in on.layout.annotations)
+    for name in ("Fuel tank", "Fuel pump", "Cooling jacket", "Injector", "Chamber", "Nozzle", "LOX mixing valve"):
+        assert name in text
+    basic = diagram.basic_schematic(simulate(EngineConfig(gas=GASES[RP1_PRODUCTS],
+                                                          nozzle=NozzleGeometry(0.06, 8.0), mdot_feed=5.0)), 50)
+    assert not [s for s in basic.layout.shapes if s.type == "rect"]
 
