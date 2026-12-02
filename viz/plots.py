@@ -11,6 +11,7 @@ from plotly.subplots import make_subplots
 from core.cooling import CoolingJacket
 from core.nozzle import solve_nozzle
 from core.performance import jet_power, propellant_used
+from core.turbopump import delivered_power
 
 COLORS = ["#2a6fdb", "#e4572e", "#17a398", "#f3a712", "#8e44ad"]
 NEUTRAL_LINE = "#94a3b8"
@@ -260,15 +261,32 @@ def energy_comparison(rows, labels):
              ("Jet kinetic energy (work output)", "Jet kinetic energy (work output) [MJ]"),
              ("Pump work in", "Pump work [MJ]"),
              ("Heat recycled by jacket", "Heat recycled by cooling jacket [MJ]")]
+    cats = [n for n, _ in items]
     fig = go.Figure()
+    n_runs = max(len(rows), 1)
+    max_val = 0.0
     for i, (row, lab) in enumerate(zip(rows, labels)):
-        vals = [row.get(key) or 0.0 for _, key in items]
+        raw = [row.get(key) for _, key in items]
+        vals = [None if (v is None or not math.isfinite(float(v))) else float(v) for v in raw]
+        finite_vals = [v for v in vals if v is not None]
+        if finite_vals:
+            max_val = max(max_val, max(finite_vals))
         fig.add_trace(go.Bar(
-            name=lab, x=[n for n, _ in items], y=vals, marker_color=COLORS[i % len(COLORS)],
-            text=[f"{v:.2f} MJ" for v in vals], textposition="auto",
+            name=lab, x=cats, y=vals, marker_color=COLORS[i % len(COLORS)],
+            text=["" if v is None else f"{v:.2f} MJ" for v in vals], textposition="outside", cliponaxis=False,
             hovertemplate=f"%{{x}}: %{{y:.2f}} MJ<extra>{lab}</extra>"))
+        delta = ((i + 0.5) / n_runs - 0.5) * 0.8 if n_runs > 1 else 0.0
+        for c_idx, v in enumerate(vals):
+            if v is None:
+                fig.add_annotation(
+                    x=c_idx + delta, y=0.0, yanchor="bottom", yshift=4, text="N/A",
+                    showarrow=False, font=dict(size=10, color=NEUTRAL_LINE),
+                    hovertext=f"{lab} · {cats[c_idx]}: not modeled (N/A)")
+    y_hi = max_val * 1.18 if max_val > 0 else 1.0
     fig.update_layout(barmode="group", title="Where the energy went in each run", height=360,
-                      hovermode="closest", xaxis_title="Energy category", yaxis_title="Energy over the run (MJ)")
+                      hovermode="closest", xaxis_title="Energy category", yaxis_title="Energy over the run (MJ)",
+                      xaxis=dict(categoryorder="array", categoryarray=cats),
+                      yaxis=dict(range=[0.0, y_hi], rangemode="tozero"))
     return fig
 
 
@@ -435,16 +453,22 @@ def climb_history(r):
 
 
 def power_balance_history(r):
-    """Pump shaft power vs turbine power (and GG flow) over the run."""
+    """Pump shaft power vs power delivered to the pumps (and GG flow or Isp) over the run."""
     gg = r.config.turbopump.cycle == "gas_generator"
     fig = make_subplots(rows=1, cols=2, horizontal_spacing=0.12,
                         subplot_titles=("Shaft power", "Gas-generator flow" if gg else "Specific impulse"))
-    fig.add_trace(go.Scatter(x=r.t, y=r.pump_power / 1e3, name="Pumps need",
+    w_pump = r.pump_power / 1e3
+    w_turb_raw = r.turbine_power if r.turbine_power is not None else np.zeros_like(r.t)
+    w_del = np.array([delivered_power(r.config, float(w)) for w in w_turb_raw], dtype=float) / 1e3
+    eta_m = getattr(r.config.turbopump, "mechanical_efficiency", 1.0)
+    fig.add_trace(go.Scatter(x=r.t, y=w_pump, name="Pumps need",
                              line=dict(color="#17a398", width=2.5),
-                             hovertemplate="%{y:.1f} kW<extra>Pumps need</extra>"), 1, 1)
-    fig.add_trace(go.Scatter(x=r.t, y=r.turbine_power / 1e3, name="Turbine delivers",
+                             hovertemplate="%{y:.2f} kW<extra>Pumps need</extra>"), 1, 1)
+    fig.add_trace(go.Scatter(x=r.t, y=w_del, name="Power delivered to pumps",
                              line=dict(color=COLORS[1], dash="dash", width=2.5),
-                             hovertemplate="%{y:.1f} kW<extra>Turbine delivers</extra>"), 1, 1)
+                             hovertemplate=(f"%{{y:.2f}} kW (η_m = {eta_m:.2f})"
+                                            "<extra>Power delivered to pumps</extra>")), 1, 1)
+    p_hi = max(float(np.max(w_pump)) if w_pump.size else 0.0, float(np.max(w_del)) if w_del.size else 0.0)
     if gg:
         fig.add_trace(go.Scatter(x=r.t, y=r.mdot_gg, name="Gas-generator flow",
                                  line=dict(color="#8e44ad", width=2.5),
@@ -457,7 +481,7 @@ def power_balance_history(r):
                                  hovertemplate="%{y:.0f} s<extra>Isp</extra>"), 1, 2)
         isp_hi = float(np.max(r.isp[b])) if np.any(b) else 350.0
         fig.update_yaxes(title_text="Isp (s)", range=[0.0, isp_hi * 1.38], row=1, col=2)
-    fig.update_yaxes(title_text="Power (kW)", row=1, col=1)
+    fig.update_yaxes(title_text="Power (kW)", range=[0.0, max(p_hi, 1.0) * 1.18] if p_hi > 0 else None, row=1, col=1)
     fig.update_xaxes(title_text="Time (s)")
     fig.update_layout(title="Turbopump power balance", height=380, legend=_inside_legend())
     return fig
@@ -467,9 +491,20 @@ def sweep_figure(rows, param, metrics, limits=None):
     """Small multiples: each chosen metric against the swept parameter."""
     n = len(metrics)
     cols = 2 if n > 1 else 1
-    nrows = math.ceil(n / cols)
+    nrows = max(math.ceil(n / cols), 1)
+    if n <= 1:
+        v_space, height = 0.12, 360
+        top_margin = 82
+    elif nrows == 1:
+        v_space, height = 0.12, 380
+        top_margin = 88
+    else:
+        row_h, gap_px, top_margin, bot_margin = 225, 92, 98, 55
+        plot_h = nrows * row_h + (nrows - 1) * gap_px
+        v_space = gap_px / plot_h
+        height = plot_h + top_margin + bot_margin
     fig = make_subplots(rows=nrows, cols=cols, subplot_titles=[_label(m) for m in metrics],
-                        vertical_spacing=0.22 if nrows > 1 else 0.14, horizontal_spacing=0.12)
+                        vertical_spacing=v_space, horizontal_spacing=0.15 if cols > 1 else 0.0)
     x = [r[param] for r in rows]
     limits = limits or {}
     x_disp = _label(param)
@@ -484,11 +519,14 @@ def sweep_figure(rows, param, metrics, limits=None):
             hovertemplate=f"%{{y:.{digits}f}}{suffix}<extra>{m_disp}</extra>"), row, col)
         if m in limits:
             fig.add_hline(y=limits[m][0], line=dict(color="#8e44ad", dash="dash"), row=row, col=col,
-                          annotation_text=limits[m][1], annotation_font_size=11)
+                          annotation_text=limits[m][1], annotation_font_size=11,
+                          annotation_position="top left", annotation_bgcolor=_ann_bg())
         fig.update_yaxes(title_text=_label(m), row=row, col=col)
         fig.update_xaxes(title_text=x_disp, row=row, col=col)
-    height = 360 if n == 1 else (380 if nrows == 1 else 560)
-    fig.update_layout(title=f"How the engine responds to {x_disp}", height=height)
+    fig.update_layout(
+        title=dict(text=f"How the engine responds to {x_disp}", y=1.0 - 18.0 / height, yanchor="top"),
+        margin=dict(l=60, r=30, t=top_margin, b=55),
+        height=height)
     return fig
 
 
@@ -550,8 +588,9 @@ def inv_mixture_figure(d):
                      row=1, col=2, secondary_y=False)
     fig.update_yaxes(range=[wall_lo - 0.1 * (wall_hi - wall_lo), wall_hi + 0.72 * (wall_hi - wall_lo)],
                      row=1, col=2, secondary_y=True)
+    x_right = (fig.layout.xaxis2.domain[1] - 0.01) if fig.layout.xaxis2.domain else 0.93
     fig.update_layout(title="How mixture ratio sets specific impulse and wall temperature", height=420,
-                      margin=dict(l=60, r=60, t=82, b=50), legend={**_inside_legend(), "x": 0.98})
+                      margin=dict(l=60, r=60, t=82, b=50), legend={**_inside_legend(), "x": x_right})
     return fig
 
 
@@ -563,19 +602,19 @@ def inv_cooling_figure(rows):
         rr = {r["propellant"]: r for r in rows if r["cooling"] == cool}
         name = "Regenerative jacket" if cool == "regen" else "Bare wall"
         fig.add_trace(go.Bar(
-            x=props, y=[rr[p]["Twg_max"] for p in props], name=name, marker_color=col,
+            x=props, y=[rr[p]["Twg_max"] for p in props], name=name, legendgroup=cool, marker_color=col,
             text=[f"{rr[p]['Twg_max']:.0f} K" for p in props], textposition="outside",
-            textfont=dict(size=10), cliponaxis=False,
+            textfont=dict(size=9), cliponaxis=False,
             hovertemplate=f"%{{x}}: %{{y:.0f}} K<extra>{name}</extra>"), 1, 1)
         fig.add_trace(go.Bar(
-            x=props, y=[rr[p]["T_fuel_out"] for p in props], name=name, marker_color=col,
+            x=props, y=[rr[p]["T_fuel_out"] for p in props], name=name, legendgroup=cool, marker_color=col,
             text=[f"{rr[p]['T_fuel_out']:.0f} K" for p in props], textposition="outside",
-            textfont=dict(size=10), cliponaxis=False, showlegend=False,
+            textfont=dict(size=9), cliponaxis=False, showlegend=False,
             hovertemplate=f"%{{x}}: %{{y:.0f}} K<extra>{name}</extra>"), 1, 2)
         fig.add_trace(go.Bar(
-            x=props, y=[rr[p]["isp"] for p in props], name=name, marker_color=col,
+            x=props, y=[rr[p]["isp"] for p in props], name=name, legendgroup=cool, marker_color=col,
             text=[f"{rr[p]['isp']:.0f} s" for p in props], textposition="outside",
-            textfont=dict(size=10), cliponaxis=False, showlegend=False,
+            textfont=dict(size=9), cliponaxis=False, showlegend=False,
             hovertemplate=f"%{{x}}: %{{y:.0f}} s<extra>{name}</extra>"), 1, 3)
     wlim = rows[0]["wall_limit"]
     fig.add_hline(y=wlim, line=dict(color="#8e44ad", dash="dash"), row=1, col=1,
@@ -586,9 +625,11 @@ def inv_cooling_figure(rows):
     fig.update_yaxes(title_text="Hottest wall (K)", range=[0, max(r["Twg_max"] for r in rows) * 1.22], row=1, col=1)
     fig.update_yaxes(title_text="Fuel at injector (K)",
                      range=[0, max(r["T_fuel_out"] for r in rows) * 1.22], row=1, col=2)
-    fig.update_yaxes(title_text="Isp (s)", range=[0, max(r["isp"] for r in rows) * 1.56], row=1, col=3)
+    fig.update_yaxes(title_text="Isp (s)", range=[0, max(r["isp"] for r in rows) * 1.24], row=1, col=3)
     fig.update_layout(barmode="group", title="Regenerative jacket vs. bare wall across propellants",
-                      height=390, hovermode="closest", legend=_inside_legend())
+                      height=420, hovermode="closest", margin=dict(l=60, r=30, t=108, b=50),
+                      legend=dict(orientation="h", x=0.0, y=1.11, xanchor="left", yanchor="bottom",
+                                  bgcolor="rgba(0,0,0,0)", groupclick="togglegroup"))
     return fig
 
 
@@ -596,7 +637,7 @@ def inv_channels_figure(d):
     """Cooling-channel count and height trade-offs on wall temperature, pressure drop, and pump power."""
     fig = _sub(2, 3, ("Count → hottest wall", "Count → jacket Δp", "Count → pump power",
                       "Height → hottest wall", "Height → jacket Δp", "Height → pump power"),
-               vertical_spacing=0.18, horizontal_spacing=0.10)
+               vertical_spacing=0.23, horizontal_spacing=0.10)
     jk = CoolingJacket()
     n_max = math.floor(math.pi * (0.062 + 2.0 * jk.wall_thickness) / (jk.channel_width + 5e-4))
     for row, rows, key, lab in ((1, d["count"], "n_channels", "Number of channels"),
@@ -628,7 +669,7 @@ def inv_channels_figure(d):
                   annotation_text="channels stop fitting", annotation_font_size=11,
                   annotation_position="top left", annotation_bgcolor=_ann_bg())
     fig.update_xaxes(range=[min(r["n_channels"] for r in d["count"]) - 3, n_max + 5], row=1, col=1)
-    fig.update_layout(title="Cooling-channel count and height trade-offs", height=560)
+    fig.update_layout(title="Cooling-channel count and height trade-offs", height=600)
     return fig
 
 
@@ -642,34 +683,39 @@ def inv_expansion_figure(d):
         c = COLORS[i % len(COLORS)]
         regs = [r["regime"] for r in rr]
         fig.add_trace(go.Scatter(
-            x=[r["eps"] for r in rr], y=[r["isp"] for r in rr], name=a, mode="lines+markers",
+            x=[r["eps"] for r in rr], y=[r["isp"] for r in rr], name=a, legendgroup=a, mode="lines+markers",
             line=dict(color=c, width=2.5),
             marker=dict(symbol=["x" if r["separation_risk"] else "circle" for r in rr], size=7),
             customdata=regs,
             hovertemplate=f"ε=%{{x}} · %{{y:.0f}} s · %{{customdata}}<extra>{a}</extra>"), 1, 1)
         fig.add_trace(go.Scatter(
-            x=[r["eps"] for r in rr], y=[r["thrust_kN"] for r in rr], name=a, showlegend=False,
+            x=[r["eps"] for r in rr], y=[r["thrust_kN"] for r in rr], name=a, legendgroup=a, showlegend=False,
             mode="lines", line=dict(color=c, width=2.5), customdata=regs,
             hovertemplate=f"ε=%{{x}} · %{{y:.2f}} kN · %{{customdata}}<extra>{a}</extra>"), 1, 2)
         if a in best and best[a]["pa_bar"] > 0:
             b = best[a]
             fig.add_trace(go.Scatter(
-                x=[b["eps"]], y=[b["isp"]], mode="markers",
+                x=[b["eps"]], y=[b["isp"]], name=a, legendgroup=a, mode="markers",
                 marker=dict(symbol="circle", size=11, color=c, line=dict(color=NEUTRAL_LINE, width=1.2)),
                 showlegend=False, hovertemplate=f"best: ε={b['eps']} · {b['isp']:.0f} s<extra>{a}</extra>"), 1, 1)
     fig.add_trace(go.Scatter(
         x=[None], y=[None], mode="markers", marker=dict(symbol="x", size=8, color=NEUTRAL_LINE),
-        name="✕ = flow separation risk (p_e < 0.4 p_a)"), 1, 1)
+        legendgroup="separation_risk", name="✕ = flow separation risk (p_e < 0.4 p_a)"), 1, 1)
     fig.update_xaxes(type="log", title_text="Expansion ratio Ae/At")
-    fig.update_yaxes(title_text="Isp (s)", range=[200, 365], row=1, col=1)
+    finite_isps = [r["isp"] for r in d["rows"] if r.get("isp") is not None and math.isfinite(r["isp"])]
+    if finite_isps:
+        isp_lo, isp_hi = min(finite_isps), max(finite_isps)
+        pad = 0.08 * ((isp_hi - isp_lo) or 1.0)
+        y0 = max(0.0, isp_lo - pad) if isp_lo >= 0 else isp_lo - pad
+        fig.update_yaxes(title_text="Isp (s)", range=[y0, isp_hi + pad], row=1, col=1)
+    else:
+        fig.update_yaxes(title_text="Isp (s)", row=1, col=1)
     max_thrust = max(r["thrust_kN"] for r in d["rows"])
-    fig.update_yaxes(title_text="Thrust (kN)", range=[0.0, max_thrust * 1.44], row=1, col=2)
-    fig.add_annotation(x=0.98, y=0.04, xref="x domain", yref="y domain", row=1, col=1,
-                       text="sea-level points with ε ≥ 40 are below the axis (shock inside the nozzle)",
-                       showarrow=False, font=dict(size=10, color=NEUTRAL_LINE), xanchor="right", yanchor="bottom",
-                       bgcolor=_ann_bg())
-    fig.update_layout(title="Specific impulse and thrust vs. expansion ratio and altitude", height=380,
-                      hovermode="closest", legend=_inside_legend())
+    fig.update_yaxes(title_text="Thrust (kN)", range=[0.0, max_thrust * 1.15], row=1, col=2)
+    fig.update_layout(title="Specific impulse and thrust vs. expansion ratio and altitude", height=430,
+                      hovermode="closest", margin=dict(l=60, r=30, t=124, b=50),
+                      legend=dict(orientation="h", x=0.0, y=1.12, xanchor="left", yanchor="bottom",
+                                  bgcolor="rgba(0,0,0,0)", groupclick="togglegroup"))
     return fig
 
 
@@ -773,31 +819,46 @@ def pressure_budget(res, k):
 
 
 def jacket_cross_section(cfg):
-    """Cut through the engine at the throat: hot gas, copper liner and the cooling channels."""
+    """Cut through the engine at the throat: hot gas, liner material, and coolant channels if enabled."""
     j = cfg.jacket
+    cooled = getattr(cfg, "cooling", "regen") == "regen"
     rt = cfg.nozzle.throat_diameter / 2 * 1000            # mm
     tw, w, h = j.wall_thickness * 1000, j.channel_width * 1000, j.channel_height * 1000
-    r1, r2 = rt + tw, rt + tw + h
+    wall_col = "#b45309" if "copper" in j.material.lower() else "#64748b"
+    r1 = rt + tw
+    r2 = r1 + h if cooled else r1
     fig = go.Figure()
     th = np.linspace(0, 2 * np.pi, 200)
     fig.add_trace(go.Scatter(x=rt * np.cos(th), y=rt * np.sin(th), fill="toself", fillcolor="#fb923c",
                              line=dict(color="#ea580c"), name="Hot gas", hoverinfo="name"))
-    ring_x = np.concatenate([r2 * 1.06 * np.cos(th), rt * np.cos(th[::-1])])
-    ring_y = np.concatenate([r2 * 1.06 * np.sin(th), rt * np.sin(th[::-1])])
-    fig.add_trace(go.Scatter(x=ring_x, y=ring_y, fill="toself", fillcolor="#b45309", line=dict(width=0),
-                             name=f"{j.material} liner + ribs", hoverinfo="name"))
-    xs, ys = [], []
-    for i in range(j.n_channels):
-        a = 2 * np.pi * i / j.n_channels
-        half = (w / 2) / r1
-        corners = [(r1, a - half), (r2, a - (w / 2) / r2), (r2, a + (w / 2) / r2), (r1, a + half), (r1, a - half)]
-        xs += [r * np.cos(t) for r, t in corners] + [None]
-        ys += [r * np.sin(t) for r, t in corners] + [None]
-    fig.add_trace(go.Scatter(x=xs, y=ys, fill="toself", fillcolor="#38bdf8", line=dict(color="#0284c7", width=0.5),
-                             name=f"{j.n_channels} coolant channels", hoverinfo="name"))
-    lim = r2 * 1.15
-    fig.update_layout(title=f"Cross-section at the throat ({j.n_channels} channels, {w:.1f} × {h:.1f} mm, "
-                            f"wall {tw:.1f} mm)", height=360, hovermode="closest",
+    outer = r2 * 1.06 if cooled else r1
+    ring_x = np.concatenate([outer * np.cos(th), rt * np.cos(th[::-1])])
+    ring_y = np.concatenate([outer * np.sin(th), rt * np.sin(th[::-1])])
+    if cooled:
+        fig.add_trace(go.Scatter(x=ring_x, y=ring_y, fill="toself", fillcolor=wall_col, line=dict(width=0),
+                                 name=f"{j.material} liner + ribs", hoverinfo="name"))
+        xs, ys = [], []
+        for i in range(j.n_channels):
+            a = 2 * np.pi * i / j.n_channels
+            half = (w / 2) / r1
+            corners = [(r1, a - half), (r2, a - (w / 2) / r2), (r2, a + (w / 2) / r2),
+                       (r1, a + half), (r1, a - half)]
+            xs += [r * np.cos(t) for r, t in corners] + [None]
+            ys += [r * np.sin(t) for r, t in corners] + [None]
+        fig.add_trace(go.Scatter(x=xs, y=ys, fill="toself", fillcolor="#38bdf8",
+                                 line=dict(color="#0284c7", width=0.5),
+                                 name=f"{j.n_channels} coolant channels", hoverinfo="name"))
+        title = (f"Cross-section at the throat ({j.material}, {j.n_channels} channels, "
+                 f"{w:.1f} × {h:.1f} mm, wall {tw:.1f} mm)")
+    else:
+        fig.add_trace(go.Scatter(x=ring_x, y=ring_y, fill="toself", fillcolor=wall_col, line=dict(width=0),
+                                 name=f"{j.material} bare wall (cooling off)", hoverinfo="name"))
+        fig.add_annotation(x=0.5, y=0.03, xref="paper", yref="paper", showarrow=False,
+                           text="Cooling off (bare wall · no coolant channels)",
+                           font=dict(size=11.5, color=NEUTRAL_LINE), bgcolor=_ann_bg())
+        title = f"Cross-section at the throat — bare wall, cooling off ({j.material}, wall {tw:.1f} mm)"
+    lim = outer * 1.15
+    fig.update_layout(title=title, height=360, hovermode="closest",
                       xaxis=dict(range=[-lim, lim], scaleanchor="y", title="Radial position (mm)"),
                       yaxis=dict(range=[-lim, lim], title="Radial position (mm)"))
     return fig

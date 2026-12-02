@@ -364,26 +364,39 @@ def diagram_jacket(res, k):
     js = res.jackets[k]
     i = int(np.argmax(js.T_wg))
     c = res.config
-    T = [js.T_aw[i], js.T_wg[i], js.T_wc[i], js.T_cool[i]]
-    names = ["hot gas<br>(recovery T)", "wall, gas side", "wall, coolant side", "fuel in channel"]
-    res_lab = ["1/h_g<br>gas film", "t_w/k_w<br>copper wall", "1/h_c<br>coolant film"]
-    fig = _canvas(f"Heat flows through three resistances in series (hottest station, x = {1000*js.x[i]:.0f} mm)",
-                  height=300, xr=(0, 10), yr=(0, 5))
-    xs = [0.8, 3.6, 6.4, 9.2]
-    cols = ["#ef4444", "#f97316", "#eab308", COOL]
-    for j in range(3):
+    cooled = getattr(c, "cooling", "regen") == "regen"
+    mat = c.jacket.material
+    wall_col = "#b45309" if "copper" in mat.lower() else "#64748b"
+    if cooled:
+        T = [js.T_aw[i], js.T_wg[i], js.T_wc[i], js.T_cool[i]]
+        names = ["hot gas<br>(recovery T)", "wall, gas side", "wall, coolant side", "fuel in channel"]
+        res_lab = ["1/h_g<br>gas film", f"t_w/k_w<br>{mat}", "1/h_c<br>coolant film"]
+        xs = [0.8, 3.6, 6.4, 9.2]
+        cols = ["#ef4444", "#f97316", "#eab308", COOL]
+        title = f"Heat flows through three resistances in series ({mat}, x = {1000*js.x[i]:.0f} mm)"
+        bottom = f"heat flux q″ = {js.q[i]/1e6:.1f} MW/m²  →  wall limit {c.jacket.T_wall_limit:.0f} K"
+    else:
+        T = [js.T_aw[i], js.T_wg[i], js.T_wc[i]]
+        names = ["hot gas<br>(recovery T)", "bare wall<br>(gas side)", "bare wall<br>(outer face)"]
+        res_lab = ["1/h_g<br>gas film", f"t_w/k_w<br>{mat}"]
+        xs = [1.5, 5.0, 8.5]
+        cols = ["#ef4444", "#f97316", wall_col]
+        title = f"Bare wall — cooling off ({mat}, x = {1000*js.x[i]:.0f} mm)"
+        bottom = (f"cooling off: no fuel in jacket (q″ = {js.q[i]/1e6:.1f} MW/m²)  ·  "
+                  f"wall limit {c.jacket.T_wall_limit:.0f} K")
+    fig = _canvas(title, height=300, xr=(0, 10), yr=(0, 5))
+    for j, label in enumerate(res_lab):
         zx = np.linspace(xs[j] + 0.35, xs[j + 1] - 0.35, 13)
         zy = 2.6 + np.array([0, 0.35, -0.35] * 4 + [0])[:13]
         fig.add_trace(go.Scatter(x=np.r_[xs[j], zx, xs[j + 1]], y=np.r_[2.6, zy, 2.6], mode="lines",
                                  line=dict(color="#94a3b8", width=2.5), hoverinfo="skip", showlegend=False))
-        _text(fig, (xs[j] + xs[j + 1]) / 2, 1.6, res_lab[j], size=11)
+        _text(fig, (xs[j] + xs[j + 1]) / 2, 1.55, label, size=10.5)
     for xx, tt, nm, col in zip(xs, T, names, cols):
         fig.add_shape(type="circle", x0=xx - 0.32, y0=2.28, x1=xx + 0.32, y1=2.92, fillcolor=col,
                       line=dict(color=INK, width=1))
         _text(fig, xx, 3.55, f"<b>{tt:.0f} K</b>")
         _text(fig, xx, 4.25, nm, size=11)
-    _arrow(fig, 1.2, 0.7, 8.8, 0.7, f"heat flux q″ = {js.q[i]/1e6:.1f} MW/m²  →  "
-                                    f"wall limit {c.jacket.T_wall_limit:.0f} K", "#ef4444", pos="below")
+    _arrow(fig, 1.2, 0.7, 8.8, 0.7, bottom, "#ef4444", pos="below")
     return fig
 
 

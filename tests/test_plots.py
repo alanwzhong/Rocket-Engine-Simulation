@@ -1,0 +1,182 @@
+"""Regression tests for chart layout, physics consistency, missing data, cooling state, and legend groups."""
+from __future__ import annotations
+
+import math
+import os
+import sys
+
+import numpy as np
+import pytest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+
+from core import investigations, performance, sweep
+from core.cooling import CoolingJacket
+from core.engine import simulate_engine
+from core.gas import GASES, RP1_PRODUCTS
+from core.nozzle import NozzleGeometry
+from core.transient import EngineConfig, simulate
+from core.turbopump import Turbopump, delivered_power
+from viz import explorer, plots, scene3d
+
+
+def _short_cfg(**kw):
+    return investigations.base_cfg(t_end=0.35, valve_open_time=0.02, valve_close_time=0.25, **kw)
+
+
+@pytest.mark.parametrize("count", [1, 4, 9, 11, 15, 18])
+def test_sweep_figure_handles_small_and_large_selections(count):
+    cfg = _short_cfg()
+    rows = sweep.run_sweep(cfg, "Expansion ratio Ae/At", [4.0, 8.0, 16.0], transient=True)
+    all_metrics = sweep.STEADY_METRICS + sweep.TRANSIENT_METRICS
+    metrics = all_metrics[:count]
+    limits = {"Max wall temperature [K]": (cfg.jacket.T_wall_limit, "wall limit"),
+              "Fuel out of jacket [K]": (cfg.propellant.fuel.T_limit, "fuel limit")}
+    fig = plots.sweep_figure(rows, "Expansion ratio Ae/At", metrics, limits)
+    assert len(fig.data) == count
+    if count > 2:
+        nrows = math.ceil(count / 2)
+        assert fig.layout.height >= nrows * 200
+    for i, m in enumerate(metrics, start=1):
+        suffix = "" if i == 1 else str(i)
+        yax = fig.layout[f"yaxis{suffix}"]
+        assert yax.title.text == plots._label(m)
+        if yax.domain is not None:
+            assert yax.domain[1] - yax.domain[0] > 0.05
+    if count >= 6:
+        ann_texts = [a.text for a in fig.layout.annotations]
+        assert "wall limit" in ann_texts and "fuel limit" in ann_texts
+
+
+@pytest.mark.parametrize("cycle,extra", [
+    ("gas_generator", {}),
+    ("expander", {"propellant": investigations.PROPELLANTS["LOX / Hydrogen"], "pressure_ratio": 1.4}),
+])
+def test_power_balance_history_matches_delivered_power(cycle, extra):
+    prop = extra.pop("propellant", None)
+    tp = Turbopump(cycle, mechanical_efficiency=0.85, **extra)
+    cfg = _short_cfg(turbopump=tp, **({"propellant": prop} if prop else {}))
+    res = simulate_engine(cfg, n_out=80)
+    fig = plots.power_balance_history(res)
+    traces = {tr.name: tr for tr in fig.data}
+    assert "Pumps need" in traces
+    delivered_traces = [tr for name, tr in traces.items() if "delivered" in name.lower()]
+    assert len(delivered_traces) == 1
+    tr = delivered_traces[0]
+    expected_kw = np.array([delivered_power(cfg, float(w)) for w in res.turbine_power]) / 1e3
+    np.testing.assert_allclose(tr.y, expected_kw, atol=1e-9)
+    assert np.max(res.turbine_power / 1e3) > np.max(tr.y)
+    assert "kW" in tr.hovertemplate and "η_m" in tr.hovertemplate
+
+
+def test_inv_expansion_figure_shows_all_observations_and_groups_legends():
+    d = investigations.inv_expansion()
+    fig = plots.inv_expansion_figure(d)
+    finite_isps = [r["isp"] for r in d["rows"] if math.isfinite(r["isp"])]
+    lo, hi = fig.layout.yaxis.range
+    assert lo <= min(finite_isps)
+    assert hi >= max(finite_isps)
+    assert not any("below the axis" in (a.text or "") for a in fig.layout.annotations)
+
+    alts = list(dict.fromkeys(r["alt"] for r in d["rows"]))
+    for alt in alts:
+        group = [tr for tr in fig.data if tr.legendgroup == alt]
+        visible = [tr for tr in group if tr.showlegend is not False]
+        expected_traces = 3 if (alt in d["best"] and d["best"][alt]["pa_bar"] > 0) else 2
+        assert len(group) == expected_traces
+        assert len(visible) == 1
+        assert "(s)" in fig.layout.yaxis.title.text
+        assert "(kN)" in fig.layout.yaxis2.title.text
+        assert "%{customdata}" in visible[0].hovertemplate
+
+    sep_traces = [tr for tr in fig.data if "separation risk" in (tr.name or "")]
+    assert len(sep_traces) == 1
+    assert sep_traces[0].showlegend is not False
+    assert sep_traces[0].legendgroup not in alts
+
+
+def test_energy_comparison_preserves_missing_metrics_and_genuine_zeros():
+    basic_res = simulate(EngineConfig(GASES[RP1_PRODUCTS], NozzleGeometry(0.06, 8.0), t_end=0.4,
+                                      valve_open_time=0.02, valve_close_time=0.25))
+    bare_res = simulate_engine(_short_cfg(cooling="none"), n_out=80)
+    regen_res = simulate_engine(_short_cfg(cooling="regen"), n_out=80)
+    rows = [performance.comparison_metrics(r) for r in (basic_res, bare_res, regen_res)]
+    labels = ["Basic RP-1", "Full bare wall", "Full regen"]
+    fig = plots.energy_comparison(rows, labels)
+
+    basic_bar, bare_bar, regen_bar = fig.data
+    assert basic_bar.y[2] is None and basic_bar.y[3] is None
+    assert basic_bar.text[2] == "" and basic_bar.text[3] == ""
+    assert bare_bar.y[3] == 0.0
+    assert bare_bar.text[3] == "0.00 MJ"
+    assert regen_bar.y[3] > 0.0
+
+    na_anns = [a for a in fig.layout.annotations if a.text == "N/A"]
+    assert len(na_anns) == 2
+
+
+def test_cooling_diagrams_reflect_cooling_mode_and_material():
+    regen_inc = _short_cfg(cooling="regen", jacket=CoolingJacket(n_channels=112, material="Inconel 718"))
+    bare_inc = _short_cfg(cooling="none", jacket=CoolingJacket(n_channels=112, material="Inconel 718"))
+    res_regen = simulate_engine(regen_inc, n_out=60)
+    res_bare = simulate_engine(bare_inc, n_out=60)
+
+    sec_regen = plots.jacket_cross_section(regen_inc)
+    assert any("112 coolant channels" in (tr.name or "") for tr in sec_regen.data)
+    assert any("Inconel 718" in (tr.name or "") for tr in sec_regen.data)
+
+    sec_bare = plots.jacket_cross_section(bare_inc)
+    assert not any("coolant channels" in (tr.name or "") for tr in sec_bare.data)
+    assert any("cooling off" in (tr.name or "").lower() for tr in sec_bare.data)
+    assert "Inconel 718" in (sec_bare.layout.title.text or "")
+
+    k_r = res_regen.steady_index()
+    diag_regen = explorer.diagram_jacket(res_regen, k_r)
+    texts_regen = " | ".join((a.text or "") for a in diag_regen.layout.annotations)
+    assert "Inconel 718" in texts_regen
+    assert "copper wall" not in texts_regen.lower()
+    assert "fuel in channel" in texts_regen.lower()
+
+    k_b = res_bare.steady_index()
+    diag_bare = explorer.diagram_jacket(res_bare, k_b)
+    texts_bare = " | ".join((a.text or "") for a in diag_bare.layout.annotations)
+    assert "Inconel 718" in texts_bare
+    assert "copper wall" not in texts_bare.lower()
+    assert "fuel in channel" not in texts_bare.lower()
+    assert "coolant film" not in texts_bare.lower()
+    assert "cooling off" in (diag_bare.layout.title.text or "").lower()
+
+
+def test_inv_cooling_figure_uses_shared_legend_groups():
+    rows = investigations.inv_cooling()
+    fig = plots.inv_cooling_figure(rows)
+    for cool in ("regen", "none"):
+        group = [tr for tr in fig.data if tr.legendgroup == cool]
+        visible = [tr for tr in group if tr.showlegend is not False]
+        assert len(group) == 3
+        assert len(visible) == 1
+
+
+# ---------------------------------------------------------------- 3-D player (static checks of the generated page)
+def test_scene_player_owns_playback():
+    """No Plotly autoplay, and the first frame, slider and readout agree (browser behaviour is checked separately)."""
+    import json
+    import re
+
+    res = simulate_engine(_short_cfg())
+    fig = scene3d.build_scene(res, n_frames=12)
+    page = scene3d.player_html(fig)
+    names = [s.args[0][0] for s in fig.layout.sliders[0].steps]
+    labels = [s.label for s in fig.layout.sliders[0].steps]
+    start = fig.layout.sliders[0].active
+    # Plotly's to_html autoplay is a Plotly.animate call with a null frame list right after newPlot
+    assert "Plotly.animate('scene', null" not in page and 'Plotly.animate("scene", null' not in page
+    assert "updatemenus" not in page and '"sliders"' not in page        # the in-figure controls are gone
+    assert re.search(rf'id="slider"[^>]*max="{len(names) - 1}"[^>]*value="{start}"', page)
+    assert f"let i = {start}," in page
+    js_names = json.loads(re.search(r"const NAMES = (\[.*?\]), LABELS", page).group(1))
+    js_labels = json.loads(re.search(r"LABELS = (\[.*?\]), FRAME_MS", page).group(1))
+    assert js_names == names and js_labels == labels
+    assert "r !== run" in page and "r === run" in page                  # a stale frame callback cannot loop twice
+
