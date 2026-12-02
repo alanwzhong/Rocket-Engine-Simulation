@@ -802,12 +802,22 @@ def page_sweep():
 def _inv_tables(name, d):
     """(figure, findings text, {table name: DataFrame}) for one investigation."""
     if name.startswith("1"):
-        best = max(d["valve_sweep"], key=lambda r: r["isp"])
+        sweep_rows = d["valve_sweep"]
+        best = max(sweep_rows, key=lambda r: r["isp"])
         text = (f"Best Isp at O/F ≈ **{d['best_isp_of']:.2f}** ({d['best_isp']:.1f} s at {d['map_p_c_bar']:.1f} bar), "
                 f"fuel-rich of the hottest flame (O/F ≈ {d['peak_T_of']:.2f}, {d['peak_T']:.0f} K): exhaust velocity "
-                "scales with √(T/M), and fuel-rich exhaust has lighter molecules. Sweeping the LOX valve, the whole "
-                f"engine peaks at {best['isp']:.1f} s with the valve {best['ox_valve_pct']}% open (O/F {best['of']:.2f}); "
-                "opening it further raises thrust and wall temperature but lowers Isp.")
+                "scales with √(T/M), and fuel-rich exhaust has lighter molecules. ")
+        if best is sweep_rows[-1]:
+            # Isp still rising at the end of the sweep: the valve cannot open far enough to reach the best O/F
+            text += (f"Sweeping the LOX valve, Isp is still rising at fully open ({best['isp']:.1f} s, "
+                     f"O/F {best['of']:.2f}): with these pump pressures the valves alone cannot reach the best O/F of "
+                     f"{d['best_isp_of']:.2f}. Closing the LOX valve lowers O/F, cooling the flame and the wall "
+                     "but costing Isp and thrust; reaching the optimum would take a higher LOX pump pressure "
+                     "or a smaller fuel valve opening.")
+        else:
+            text += (f"Sweeping the LOX valve, the whole engine peaks at {best['isp']:.1f} s with the valve "
+                     f"{best['ox_valve_pct']}% open (O/F {best['of']:.2f}); opening it further raises thrust and wall "
+                     "temperature but lowers Isp.")
         return plots.inv_mixture_figure(d), text, {"valve_sweep": pd.DataFrame(d["valve_sweep"]),
                                                    "isp_vs_of_map": pd.DataFrame(d["map"])}
     if name.startswith("2"):
@@ -835,16 +845,30 @@ def _inv_tables(name, d):
                                                     "channel_height": pd.DataFrame(d["height"])}
     if name.startswith("4"):
         best = d["best"]
-        text = ("Each altitude has its own best expansion ratio (exit pressure = ambient). ✕ markers flag "
-                "separation risk (pe < 0.4 pa).  \n" + "  \n".join(
-                    f"{a}: best ε = {b['eps']} → {b['isp']:.1f} s" for a, b in best.items()))
+        eps_max = max(r["eps"] for r in d["rows"])
+        lines = []
+        for a, b in best.items():
+            if b["eps"] == eps_max:      # no interior optimum: Isp still rising at the largest nozzle tested
+                lines.append(f"{a}: no optimum. Isp is still rising at ε = {eps_max}, the largest tested "
+                             f"({b['isp']:.1f} s)" + (": in vacuum p_a = 0, so a bigger nozzle always helps "
+                                                       "(limited in practice by size and weight)" if b["pa_bar"] == 0
+                                                       else ""))
+            else:
+                lines.append(f"{a}: best ε = {b['eps']} → {b['isp']:.1f} s")
+        text = ("At each altitude with air around it, Isp peaks near the expansion ratio where exit pressure "
+                "matches ambient (p_e = p_a), and that best ε grows as p_a falls. ✕ markers flag separation risk "
+                "(p_e < 0.4 p_a).  \n" + "  \n".join(lines))
         return plots.inv_expansion_figure(d), text, {"expansion_vs_altitude": pd.DataFrame(d["rows"])}
     rows = d
-    err = max(abs(r["t90_ms"] - r["t90_theory_ms"]) / r["t90_ms"] for r in rows)
+    ratios = [r["t90_ms"] / r["t90_theory_ms"] for r in rows]
     text = ("The chamber is a storage volume: its filling time constant τ = L*·c*/(R·T0) grows linearly with L*, "
-            "independent of chamber pressure. The simulated rise time follows the first-order theory "
-            f"(largest difference {100*err:.0f}%; the adiabatic chamber fills a little faster than the isothermal "
-            "estimate). Short L* starts fast but leaves less residence time for complete combustion.")
+            "independent of chamber pressure. The simulation confirms the proportionality: its rise time is a "
+            f"constant **{np.mean(ratios):.2f} × the first-order estimate** at every L* "
+            f"(ratio {min(ratios):.2f}–{max(ratios):.2f}), so doubling L* doubles the start-up time. "
+            "The simulation is faster than the estimate for two reasons: the estimate assumes an isothermal chamber, "
+            "while in the real (adiabatic) chamber the incoming hot gas also compresses and heats the gas already "
+            "there; and the chamber starts full of cold gas at 1 atm. "
+            "Short L* starts fast but leaves less residence time for complete combustion.")
     return plots.inv_lstar_figure(rows), text, {"lstar": pd.DataFrame(rows)}
 
 
