@@ -150,25 +150,7 @@ from core.transient import EngineConfig as BasicConfig
 from core.gas import GASES
 from game.missions import MISSIONS
 
-BASIC_DEFAULTS = {"pump": dict(mdot_feed=5.0, chamber_volume=0.01, throat_diameter=0.06, expansion_ratio=8.0),
-                  "blowdown": dict(tank_p_init=200e5, tank_volume=0.05, valve_area=30e-6, chamber_volume=0.01,
-                                   throat_diameter=0.008, expansion_ratio=20.0)}
-
-
-def _run_mission(key, choices):
-    """Run a mission with the app's default slider values overridden by `choices`."""
-    m = MISSIONS[key]
-    if m.kind == "full":
-        kw = {k: v for k, v in m.locked.items() if k not in ("propellant", "material")}
-        kw.update(choices)
-        geom = NozzleGeometry(kw.pop("throat_diameter", 0.062), kw.pop("expansion_ratio", 6.0))
-        kw.setdefault("chamber_volume", 1.1 * geom.At)          # the app's default L* = 1.1 m
-        return m.evaluate(simulate_engine(FullEngineConfig(PROPELLANTS[m.locked["propellant"]], geom, **kw)))
-    kw = dict(BASIC_DEFAULTS[m.locked["feed_mode"]]); kw.update(choices)
-    geom = NozzleGeometry(kw.pop("throat_diameter"), kw.pop("expansion_ratio"))
-    locked = {k: v for k, v in m.locked.items() if k != "gas"}
-    locked.setdefault("T_feed", locked.get("tank_T_init", 300.0))
-    return m.evaluate(simulate(BasicConfig(GASES[m.locked["gas"]], geom, **locked, **kw)))
+from game.missions import run_mission as _run_mission  # the app's defaults + player choices
 
 
 @pytest.mark.parametrize("key", list(MISSIONS))
@@ -411,3 +393,80 @@ def test_oxidizer_only_flow_heats_bare_wall_to_recovery_temperature():
     k = res.steady_index()
     assert res.mdot_f[k] == 0.0 and res.mdot_out[k] > 0
     assert res.T_wg_max[k] == pytest.approx(res.jackets[k].T_aw.max())
+
+
+# ---------------------------------------------------------------- campaign & quizzes
+from game import campaign, quiz
+
+
+def test_campaign_covers_every_mission_in_tier_order():
+    assert [lv.mission for lv in campaign.LEVELS] == list(MISSIONS)
+    order = [t.key for t in campaign.TIERS]
+    tiers = [order.index(lv.tier) for lv in campaign.LEVELS]
+    assert tiers == sorted(tiers) and set(order) == {lv.tier for lv in campaign.LEVELS}
+    assert all(lv.speaker in campaign.CHARACTERS for lv in campaign.LEVELS)
+    assert all(MISSIONS[lv.mission].goals for lv in campaign.LEVELS)
+    assert campaign.unlocked(set(), 0) and not campaign.unlocked(set(), 1)
+    assert campaign.unlocked({"booster"}, 1) and campaign.unlocked(set(), 8, free_play=True)
+
+
+@pytest.mark.parametrize("key, half_fix", [
+    ("expander", {"p_fuel_supply": 90e5}),                    # cools the wall, but the turbine falls short
+    ("kerosene", {"film_fraction": 0.15}),                    # film alone leaves the wall just over the limit
+    ("kerosene", {"film_fraction": 0.20}),                    # more film fixes the wall but costs too much Isp
+    ("impossible", {"throat_diameter": 0.072, "expansion_ratio": 12.0, "p_fuel_supply": 110e5,
+                    "p_ox_supply": 90e5}),                    # everything but the turbine
+])
+def test_hard_missions_need_more_than_one_fix(key, half_fix):
+    assert not _run_mission(key, half_fix).passed
+
+
+def test_quiz_questions_are_well_formed_and_match_the_data():
+    from core.investigations import INVESTIGATIONS
+    total = 0
+    for name, f in INVESTIGATIONS.items():
+        qs = quiz.questions(name, f())
+        assert sum(q.major for q in qs) == 1 and len(qs) >= 3
+        for q in qs:
+            assert len(set(q.options)) == len(q.options) >= 3 and 0 <= q.answer < len(q.options)
+        total += quiz.max_points(qs)
+    assert total > 0
+    d1 = INVESTIGATIONS["1 · Mixture ratio (O/F)"]()
+    best = next(q for q in quiz.questions("1", d1) if q.qid == "inv1-best")
+    assert best.options[best.answer] == f"O/F ≈ {d1['best_isp_of']:.2f}"
+
+
+# ---------------------------------------------------------------- achievements
+from game import achievements as ach
+
+
+def test_achievement_keys_unique_and_progress_checks():
+    keys = [a.key for a in ach.ACHIEVEMENTS]
+    assert len(keys) == len(set(keys))
+    assert set(a.category for a in ach.ACHIEVEMENTS) == set(ach.CATEGORIES)
+    every = {lv.mission: 100.0 for lv in campaign.LEVELS}
+    got = ach.check_progress(every, {"booster"}, {}, {}, 3, 10)
+    assert {"chief", "perfectionist", "first_try", "lab_rat", "comparison", "tier_impossible"} <= set(got)
+    assert ach.check_progress({}, set(), {}, {}, 0, 0) == []
+
+
+@pytest.mark.parametrize("make, expected", [
+    (lambda: simulate(EngineConfig(GASES["LOX/RP-1 products (O/F 2.4)"], NozzleGeometry(0.06, 8.0), mdot_feed=20.0)),
+     {"first_light", "heavy_lifter"}),
+    (lambda: simulate_engine(FullEngineConfig(PROPELLANTS["LOX / Methane"], NozzleGeometry(0.062, 6.0),
+                                              cooling="none")), {"meltdown"}),
+    (lambda: simulate_engine(FullEngineConfig(PROPELLANTS["LOX / Hydrogen"], NozzleGeometry(0.062, 40.0),
+                                              ambient_pressure=0.0)), {"vacuum", "hydrogen", "supersonic"}),
+    (lambda: simulate_engine(FullEngineConfig(PROPELLANTS["LOX / Methane"], NozzleGeometry(0.062, 6.0),
+                                              p_fuel_supply=90e5,
+                                              turbopump=Turbopump("expander", turbine_efficiency=0.7,
+                                                                  pressure_ratio=1.4))),
+     {"closed_loop"}),
+])
+def test_run_achievements_trigger(make, expected):
+    assert expected <= set(ach.check_run(make()))
+
+
+def test_default_engine_earns_only_first_light():
+    res = simulate_engine(FullEngineConfig(PROPELLANTS["LOX / Methane"], NozzleGeometry(0.062, 6.0)))
+    assert ach.check_run(res) == ["first_light"]

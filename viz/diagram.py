@@ -26,25 +26,32 @@ def schematic(blocks, links, height=None):
         fill = "#fde2d4" if transient else "#d6e6fb"
         if "on" in b:
             fill = "#c7f0d8" if b["on"] else "#f6c6c6"
+        hl = b.get("hl", False)
+        if hl:
+            fill = "#fef3c7"
         fig.add_shape(type="rect", x0=x0, x1=x0 + W, y0=y0, y1=y0 + H, fillcolor=fill,
-                      line=dict(dash="dash" if transient else "solid", width=2,
-                                color="#c0552b" if transient else "#2a5db0"))
-        fig.add_annotation(x=x0 + W / 2, y=y0 + 0.70, text=f"<b>{b['name']}</b>", showarrow=False, font=dict(size=12))
-        fig.add_annotation(x=x0 + W / 2, y=y0 + 0.30, text=b.get("text", ""), showarrow=False, font=dict(size=10.5))
+                      opacity=1.0 if (hl or not b.get("dim")) else 0.45,
+                      line=dict(dash="dash" if transient else "solid", width=5 if hl else 2,
+                                color="#f59e0b" if hl else ("#c0552b" if transient else "#2a5db0")))
+        ink = "#0f172a" if not b.get("dim") else "#64748b"      # blocks are pale, so their text is always dark
+        fig.add_annotation(x=x0 + W / 2, y=y0 + 0.70, text=f"<b>{b['name']}</b>", showarrow=False,
+                           font=dict(size=12, color=ink))
+        fig.add_annotation(x=x0 + W / 2, y=y0 + 0.30, text=b.get("text", ""), showarrow=False,
+                           font=dict(size=10.5, color=ink))
     for a, b in links:
         (xa, ya), (xb, yb) = pos[a], pos[b]
         if abs(ya - yb) < 1e-9:      # same row: straight arrow
             fig.add_annotation(x=xb, y=yb + H / 2, ax=xa + W, ay=ya + H / 2, xref="x", yref="y", axref="x", ayref="y",
-                               showarrow=True, arrowhead=3, arrowwidth=2, text="")
+                               showarrow=True, arrowhead=3, arrowwidth=2, arrowcolor="#94a3b8", text="")
         else:                        # different row: arrow into the bottom/top edge
             yt = yb if ya < yb else yb + H
             fig.add_annotation(x=xb + W / 2, y=yt, ax=xa + W, ay=ya + H / 2, xref="x", yref="y", axref="x", ayref="y",
-                               showarrow=True, arrowhead=3, arrowwidth=2, text="")
+                               showarrow=True, arrowhead=3, arrowwidth=2, arrowcolor="#94a3b8", text="")
     cols = max(b["col"] for b in blocks) + 1
     rows = max(b["row"] for b in blocks) + 1
     fig.add_annotation(x=(cols * DX) / 2, y=-(rows - 1) * DY - 0.32, showarrow=False, font=dict(size=10.5, color="gray"),
                        text="dashed orange = transient control volume · solid blue = steady-flow (SSSF) device")
-    fig.update_layout(height=height or (120 + 95 * rows), plot_bgcolor="white",
+    fig.update_layout(height=height or (120 + 95 * rows), hovermode=False,
                       xaxis=dict(visible=False, range=[-0.2, cols * DX]),
                       yaxis=dict(visible=False, range=[-(rows - 1) * DY - 0.55, H + 0.15]),
                       margin=dict(l=10, r=10, t=10, b=10))
@@ -68,7 +75,7 @@ def basic_schematic(res, k):
     return schematic(blocks, [("feed", "valve"), ("valve", "ch"), ("ch", "noz")])
 
 
-def full_schematic(res, k):
+def full_schematic(res, k, highlight=None):
     cfg = res.config
     regen = cfg.cooling == "regen"
     s = res.stroke[k]
@@ -93,4 +100,8 @@ def full_schematic(res, k):
     ]
     links = [("ft", "fp"), ("fp", "fv"), ("fv", "cj"), ("cj", "inj"), ("inj", "ch"), ("ch", "noz"),
              ("ot", "op"), ("op", "ov"), ("ov", "inj")]
+    if highlight:                      # Engine Explorer: emphasise the selected component, fade the rest
+        for b in blocks:
+            b["hl"] = b["id"] in highlight
+            b["dim"] = not b["hl"]
     return schematic(blocks, links)

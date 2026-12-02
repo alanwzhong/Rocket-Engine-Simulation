@@ -44,27 +44,57 @@ python -m pytest -q          # physics, conservation and UI smoke tests
 Works on Python 3.9 and newer. GitHub Actions runs the tests on Python 3.9 and 3.12 for every push and pull request.
 
 ## Using it
+* **Navigation:** a left rail with line icons (Home · Mission Mode · Investigations · Achievements · Full Engine
+  Lab · Basic Lab · Engine Explorer · Sweep · Compare runs · Validation · Assumptions). A bar at the top of every
+  page shows the latest run's thrust, Isp and chamber pressure, plus four panels: **Saved** runs (remove them or
+  jump to Comparison), **Missions** (status of every chapter by tier), **Quiz** (score per investigation) and
+  **Badges** (latest achievements).
+* **Engine Explorer:** one part of the engine at a time (tanks, pumps, valves & injector, cooling jacket, chamber,
+  nozzle, turbopump, exhaust & atmosphere): what it does, whether it is a transient control volume or a steady-flow
+  device, its governing equations, its assumptions, where to change it, and live values plus a chart from your
+  latest run (or the default engine). The flow diagram highlights the selected part.
+* **Assumptions & equations:** one card per component with its equations shown large.
+* **Controls live on the page.** Each lab has a tabbed control panel (propellant & pumps, valves, chamber & nozzle,
+  cooling, turbopump, flight & timing, advanced). A **live preview** under it shows where the engine will settle
+  (thrust, Isp, chamber pressure, wall and fuel temperatures against their limits) as you move any slider; the big
+  button then runs the full start-up → burn → shutdown simulation. The sidebar is only for navigation and progress.
+* **Results come in tabs:** 3-D view · over time (one chart per quantity, each with a *what to look for* line) ·
+  inspect an instant · energy & power · steady vs transient · mixture map · data & checks.
 * **3-D view:** drag to rotate, scroll to zoom. *Play from start* runs the whole burn; *Resume* continues from the
   slider; the slider scrubs. Frames are spaced by activity, so start-up and shutdown play in slow motion.
   Moving dots show where propellant, coolant and gas are flowing.
-* **Mission Mode:** pick a mission, set the unlocked sidebar sliders, press *Attempt mission*. A table shows each
-  objective with the requirement, what your engine did, and ✅/❌. The score counts only when every objective is met;
-  your best score per mission is kept for the session.
-* **Investigations Lab:** the five report investigations (mixture ratio $O/F$, regenerative cooling vs. bare wall,
-  channel count/height, expansion ratio $\varepsilon$ vs. altitude, $L^*$ vs. start-up time), each with plots, a written
-  interpretation, and CSV/JSON downloads. Same numbers as `tools/run_investigations.py`.
+* **Mission Mode: a story campaign.** You join a (fictional) NASA engine program as a junior propulsion engineer and
+  work through nine chapters, from the first test-stand firing to the flight engine, in five difficulty tiers:
+  **Easy → Hard → Extreme → Expert → Impossible**. Each chapter opens with a briefing from a character, lists its
+  objectives up front, and unlocks the next chapter when cleared (scores are engineering-based: efficiency vs the
+  best achievable, margins, pump power). Expert and Impossible chapters need several coordinated changes; the tests
+  prove each one fails with any single fix and passes with a known solution. *Instructor mode* unlocks every
+  chapter for demos and grading. The sidebar tracks your rank and total score.
+* **Achievements (🏅 page + sidebar).** 31 badges in four groups. *Engineering feats* (Mach 3 exhaust, perfect
+  expansion, a shock inside the nozzle, 300 s in vacuum, 50 kN, a 5 ms start-up, closing the expander cycle,
+  a bare-wall meltdown…) are checked on every simulation, so they can be earned in **Free Play or Mission Mode**.
+  *Mission Mode* badges for clearing each tier, first-try clears and 99+ scores; *Investigations* badges for the
+  quizzes; *Lab life* badges for running and saving simulations. Each unlock pops up a notification; the
+  Achievements page shows unlocked badges in colour (with when and where you earned them) and locked ones greyed
+  out with a hint. All checks use the simulation's own numbers ([game/achievements.py](game/achievements.py)).
+* **Investigations Lab: chart-reading quizzes.** Five experiments (mixture ratio $O/F$, regenerative cooling vs.
+  bare wall, channel count/height, expansion ratio $\varepsilon$ vs. altitude, $L^*$ vs. start-up time). Under each
+  chart: a ⭐ "what is the major finding?" question (double points) and follow-up questions about the charts. The
+  first answer counts and each answer explains itself; the full written interpretation unlocks when the quiz is
+  done. Questions are generated from the data, so the right answer always matches the chart. CSV/JSON downloads
+  give the same numbers as `tools/run_investigations.py`.
 * **Validation & Benchmarks:** textbook $\gamma = 1.4$ gas-dynamics tables, NASA CEA points and the 1976 standard
   atmosphere with relative errors; a conservation suite over 15 engines; a live solver-tolerance study.
-* **Mid-burn valve event:** in the Full Engine sidebar, throttle both mixing valves part-way through the burn and
+* **Mid-burn valve event:** in the Full Engine *Valves* tab, throttle both mixing valves part-way through the burn and
   watch the chamber go through a second transient to a new operating point.
 * **Sweep Mode:** vary one Full Engine input (mixing valves, pump pressures, expansion ratio $\varepsilon$, throat diameter $d_t$, nozzle half-angle $\alpha$,
   $L^*$, cooling channels, wall thickness, film fraction $F$, altitude $h$, turbine pressure ratio $\mathrm{PR}$) and plot how $I_{\mathrm{sp}}$, thrust,
   wall temperature, pump power and more respond. Tick *transient* to add start-up rise time and total impulse.
-* **Power cycle:** in the Full Engine sidebar, pick *Gas generator* or *Expander* to see what it takes to drive the
+* **Power cycle:** in the Full Engine *Turbopump* tab, pick *Gas generator* or *Expander* to see what it takes to drive the
   pumps. The run shows the turbine power against the pump power and, for a gas generator, the lower system $I_{\mathrm{sp}}$.
 * **Climb:** pick *Climb during the burn* under *Ambient* to fly from one altitude to another. One run then shows the
   nozzle going from over-expanded through ideally expanded to under-expanded.
-* **Data export:** every run has *Download this run's data (CSV)* at the bottom (full time history plus summary).
+* **Data export:** every run's *Data & checks* tab has CSV downloads (full time history plus summary).
   Sweep and Comparison tables download as CSV too. In Mission Mode, *Save for comparison* stores each attempt so
   a failing and a passing attempt can be compared side by side.
 * Simulations are cached, so going back to settings you already ran is instant.
@@ -89,8 +119,11 @@ core/                 THE ENGINE: no Streamlit imports in here
   investigations.py     the five report investigations (shared by the app, the tool and the tests)
   export.py             run histories / summaries as tables and CSV
 game/
-  missions.py           six missions: objective checklist (required vs achieved), engineering-based score, tips,
+  missions.py           nine missions: objective checklist (required vs achieved), engineering-based score, tips,
                         and a known solution per mission that the tests replay
+  campaign.py           the Mission Mode storyline: tiers, chapters, characters, unlock order
+  quiz.py               Investigations Lab quizzes, generated from each investigation's data
+  achievements.py       badges checked on every run (Free Play or missions) and on campaign/quiz progress
 viz/
   scene3d.py            3-D animated cutaway engine (Mach, wall temperature, coolant temperature, plume, tank levels)
   plots.py              time histories, wall/jacket profiles, O/F map, energy bars, comparisons, climb, power, sweeps

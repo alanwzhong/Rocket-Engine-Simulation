@@ -1,11 +1,171 @@
 """Plotly figures: time histories, nozzle axial distributions, comparison overlays."""
 from __future__ import annotations
+import numpy as np
 import plotly.graph_objects as go
+import plotly.io as pio
 from plotly.subplots import make_subplots
 
 from core.transient import SimResult
 
 COLORS = ["#2a6fdb", "#e4572e", "#17a398", "#f3a712", "#8e44ad"]
+
+# --------------------------------------------------------------------------------------------
+# One friendly look for every chart: large readable text, light grid, a single hover box that
+# shows every curve's value at once, legend on top. (The app passes theme=None to Streamlit so
+# this template is used instead of Streamlit's own chart theme.)
+# --------------------------------------------------------------------------------------------
+def _template(dark):
+    ink, sub, grid, line, bg = (("#e2e8f0", "#cbd5e1", "#262c38", "#3b4252", "#0e1117") if dark else
+                                ("#1e293b", "#334155", "#e9edf2", "#b8c2cc", "white"))
+    axis = dict(showgrid=True, gridcolor=grid, zeroline=False, linecolor=line, ticks="outside", tickcolor=line,
+                title=dict(font=dict(size=14, color=sub)), automargin=True)
+    return go.layout.Template(layout=dict(
+        font=dict(family="Inter, Segoe UI, Helvetica Neue, Arial, sans-serif", size=14, color=ink),
+        title=dict(font=dict(size=17, color=ink), x=0.0, xanchor="left"),
+        colorway=COLORS, paper_bgcolor=bg, plot_bgcolor=bg, xaxis=axis, yaxis=axis,
+        hovermode="x unified", hoverlabel=dict(bgcolor="#0f172a" if dark else "white", font=dict(size=13)),
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0.0, bgcolor="rgba(0,0,0,0)",
+                    font=dict(size=13)),
+        margin=dict(l=60, r=30, t=70, b=50)))
+
+
+pio.templates["lab"] = _template(False)
+pio.templates["lab_dark"] = _template(True)
+pio.templates.default = "plotly_white+lab"
+DARK = False
+
+
+def set_theme(dark: bool):
+    """Match the charts to Streamlit's light or dark theme (called by the app on every run)."""
+    global DARK
+    DARK = bool(dark)
+    pio.templates.default = "plotly_dark+lab_dark" if DARK else "plotly_white+lab"
+
+
+def simple_chart(x, series, title, y_title, x_title="Time (s)", height=360, hlines=(), y_range=None,
+                 vlines=()):
+    """
+    One clean line chart: `series` is a list of dicts with keys y, name, and optional color, dash, unit.
+    `hlines`/`vlines`: (value, label, color) reference lines with plain-language labels.
+    """
+    fig = go.Figure()
+    for s in series:
+        unit = s.get("unit", "")
+        fig.add_trace(go.Scatter(x=x if s.get("x") is None else s["x"], y=s["y"], name=s["name"], mode="lines",
+                                 line=dict(color=s.get("color"), dash=s.get("dash", "solid"), width=s.get("width", 3)),
+                                 hovertemplate=f"%{{y:.{s.get('digits', 2)}f}} {unit}<extra>{s['name']}</extra>"))
+    for v, label, color in hlines:
+        fig.add_hline(y=v, line=dict(color=color, dash="dash", width=2), annotation_text=label,
+                      annotation_position="top left", annotation_font=dict(color=color, size=13))
+    for v, label, color in vlines:
+        fig.add_vline(x=v, line=dict(color=color, dash="dot", width=2), annotation_text=label,
+                      annotation_position="top right", annotation_font=dict(color=color, size=12))
+    fig.update_layout(title=title, height=height, xaxis_title=x_title, yaxis_title=y_title,
+                      showlegend=len(series) > 1)
+    if y_range:
+        fig.update_yaxes(range=y_range)
+    return fig
+
+
+def _burn_window(r):
+    """Shaded 'valves open' band for time charts."""
+    c = r.config
+    return c.valve_open_time, c.valve_close_time
+
+
+def _shade_burn(fig, r):
+    t0, t1 = _burn_window(r)
+    fig.add_vrect(x0=t0, x1=t1, fillcolor="#2a6fdb", opacity=0.05, line_width=0,
+                  annotation_text="valves open", annotation_position="top left",
+                  annotation_font=dict(size=12, color="#64748b"))
+    return fig
+
+
+def engine_tabs(r):
+    """Full Engine time history as separate, single-topic charts: [(tab label, figure, what-to-look-for)]."""
+    c = r.config
+    t = r.t
+    burn = r.mdot_out > 0
+    tabs = [
+        ("Chamber pressure", simple_chart(t, [dict(y=r.p_c / 1e5, name="Chamber pressure", color=COLORS[0], unit="bar",
+                                                   digits=1)],
+                                          "Chamber pressure over the run", "Pressure (bar)"),
+         "The chamber fills in a few milliseconds after the valves open, holds a steady level, then empties at "
+         "shutdown. That fill-hold-empty shape is the transient part of the engine."),
+        ("Thrust", simple_chart(t, [dict(y=r.thrust / 1e3, name="Thrust", color=COLORS[1], unit="kN", digits=2)],
+                                "Thrust over the run", "Thrust (kN)"),
+         "Thrust follows chamber pressure closely: F ≈ C_F · p_c · A_t."),
+        ("Efficiency (Isp)", simple_chart(t[burn], [dict(y=r.isp[burn], name="Isp", color=COLORS[0], unit="s", digits=1)]
+                                          + ([dict(y=r.isp_system[burn], name="System Isp (incl. gas generator)",
+                                                   color=COLORS[4], dash="dash", unit="s", digits=1)]
+                                             if c.turbopump.cycle == "gas_generator" else []),
+                                          "Specific impulse: thrust per unit of propellant flow", "Isp (s)"),
+         "Higher Isp = more thrust from every kilogram of propellant. It rises during a climb as the air thins."),
+        ("Propellant flow", simple_chart(t, [dict(y=r.mdot_f, name="Fuel", color="#d9822b", unit="kg/s"),
+                                             dict(y=r.mdot_ox, name="Liquid oxygen", color="#4aa3df", unit="kg/s"),
+                                             dict(y=r.mdot_out, name="Out through the nozzle", color="#475569",
+                                                  dash="dot", unit="kg/s")],
+                                         "How fast propellant flows", "Mass flow (kg/s)"),
+         "At steady state, mass in = mass out. During start-up more goes in than out: that difference is the "
+         "chamber filling up."),
+        ("Mixture ratio", simple_chart(t, [dict(y=r.of_in, name="Injected O/F", color=COLORS[2]),
+                                           dict(y=r.of_c, name="In the chamber", color=COLORS[2], dash="dot")],
+                                       "Oxygen-to-fuel mixture ratio", "O/F (kg oxygen per kg fuel)"),
+         "The mixture sets the flame temperature and the exhaust's molecular weight, and so the Isp."),
+        ("Temperatures", simple_chart(t, [dict(y=r.T_c, name="Chamber gas", color=COLORS[1], unit="K", digits=0),
+                                          dict(y=r.T_wg_max, name="Hottest wall", color="#8e44ad", unit="K", digits=0),
+                                          dict(y=r.T_fuel_inj, name="Fuel at injector", color="#d9822b", unit="K",
+                                               digits=0)],
+                                      "Gas, wall and fuel temperatures", "Temperature (K)",
+                                      hlines=[(c.jacket.T_wall_limit, f"wall limit {c.jacket.T_wall_limit:.0f} K",
+                                               "#8e44ad")]),
+         "The gas is over 3000 K but the cooled wall stays far cooler: the fuel in the jacket carries the heat away."),
+        ("Tanks", simple_chart(t, [dict(y=r.m_ft, name="Fuel tank", color="#d9822b", unit="kg", digits=1),
+                                   dict(y=r.m_ot, name="Oxygen tank", color="#4aa3df", unit="kg", digits=1)],
+                               "Propellant left in the tanks", "Mass (kg)"),
+         "The tanks are transient control volumes: they drain for as long as the valves are open."),
+    ]
+    for _, fig, _ in tabs:
+        _shade_burn(fig, r)
+    return tabs
+
+
+def basic_tabs(r):
+    """Basic Lab time history as single-topic charts: [(tab label, figure, what-to-look-for)]."""
+    t = r.t
+    burn = r.mdot_out > 0
+    tabs = [
+        ("Chamber pressure", simple_chart(t, [dict(y=r.p_c / 1e5, name="Chamber pressure", color=COLORS[0], unit="bar",
+                                                   digits=2)],
+                                          "Chamber pressure over the run", "Pressure (bar)"),
+         "The chamber is a storage volume: it fills until mass out through the nozzle equals mass in."),
+        ("Thrust", simple_chart(t, [dict(y=r.thrust / 1e3, name="Thrust", color=COLORS[1], unit="kN", digits=3)],
+                                "Thrust over the run", "Thrust (kN)"),
+         "Thrust tracks chamber pressure."),
+        ("Efficiency (Isp)", simple_chart(t[burn], [dict(y=r.isp[burn], name="Isp", color=COLORS[0], unit="s",
+                                                         digits=1)],
+                                          "Specific impulse", "Isp (s)"),
+         "Isp depends mostly on the gas (temperature and molecular weight) and on how well the nozzle is matched "
+         "to the outside pressure."),
+        ("Mass flow", simple_chart(t, [dict(y=r.mdot_in, name="Into the chamber", color=COLORS[2], unit="kg/s",
+                                            digits=3),
+                                       dict(y=r.mdot_out, name="Out through the nozzle", color="#475569", dash="dot",
+                                            unit="kg/s", digits=3)],
+                                   "Mass flowing in and out", "Mass flow (kg/s)"),
+         "Where the two lines differ, the chamber is filling (in > out) or emptying (out > in)."),
+        ("Chamber temperature", simple_chart(t, [dict(y=r.T_c, name="Chamber gas", color=COLORS[1], unit="K",
+                                                      digits=0)],
+                                             "Chamber gas temperature", "Temperature (K)"),
+         "In a blowdown the tank gas cools as it expands, so the chamber temperature drifts down too."),
+    ]
+    if r.config.feed_mode == "blowdown":
+        tabs.append(("Tank", simple_chart(t, [dict(y=r.p_t / 1e5, name="Tank pressure", color=COLORS[4], unit="bar",
+                                                   digits=1)],
+                                          "Gas tank pressure", "Pressure (bar)"),
+                     "A blowdown tank has no steady state: its pressure falls for the whole burn."))
+    for _, fig, _ in tabs:
+        _shade_burn(fig, r)
+    return tabs
 
 
 def time_history(results: list[SimResult], labels: list[str] | None = None, t_marker=None):
@@ -219,10 +379,10 @@ def climb_history(r):
     fig = make_subplots(rows=1, cols=3, horizontal_spacing=0.08,
                         subplot_titles=("Altitude [km]", "Exit vs ambient pressure [bar]", "Isp [s]"))
     fig.add_trace(go.Scatter(x=r.t, y=r.altitude / 1000, name="altitude", line=dict(color=COLORS[2])), 1, 1)
-    fig.add_trace(go.Scatter(x=r.t, y=r.pa / 1e5, name="ambient pa", line=dict(color="#444")), 1, 2)
+    fig.add_trace(go.Scatter(x=r.t, y=r.pa / 1e5, name="ambient pa", line=dict(color="#94a3b8")), 1, 2)
     fig.add_trace(go.Scatter(x=r.t[burn], y=r.pe[burn] / 1e5, name="nozzle exit pe", line=dict(color=COLORS[1])), 1, 2)
     fig.add_trace(go.Scatter(x=r.t, y=0.4 * r.pa / 1e5, name="separation line 0.4·pa",
-                             line=dict(color="#444", dash="dot")), 1, 2)
+                             line=dict(color="#94a3b8", dash="dot")), 1, 2)
     fig.add_trace(go.Scatter(x=r.t[burn], y=r.isp[burn], name="Isp", line=dict(color=COLORS[0])), 1, 3)
     fig.update_yaxes(type="log", row=1, col=2)
     fig.update_xaxes(title_text="t [s]")
@@ -432,7 +592,7 @@ def inv_lstar_figure(rows):
     fig.add_trace(go.Scatter(x=x, y=[r["t90_ms"] for r in rows], name="simulated rise time to 90% p_c",
                              mode="lines+markers", line=dict(color=COLORS[0])))
     fig.add_trace(go.Scatter(x=x, y=[r["t90_theory_ms"] for r in rows], name="first-order theory τ·ln(...)",
-                             line=dict(color="#444", dash="dash")))
+                             line=dict(color="#94a3b8", dash="dash")))
     fig.add_trace(go.Scatter(x=x, y=[r["t90_theory_ms"] * mean_r for r in rows],
                              name=f"first-order estimate × {mean_r:.2f}",
                              line=dict(color=COLORS[2], dash="dashdot", width=2.5)))
@@ -465,4 +625,97 @@ def engine_energy_bars(eb):
     fig.update_layout(height=320, margin=dict(l=10, r=20, t=10, b=30),
                       xaxis_title="Energy over the run [MJ] (log scale: pump work is tiny next to the gas enthalpy)",
                       xaxis_type="log", yaxis=dict(autorange="reversed"))
+    return fig
+
+
+# ==========================================================================
+# Engine Explorer
+# ==========================================================================
+def pressure_budget(res, k):
+    """Where each line's pump pressure goes: chamber, injector, jacket, valve (and expander turbine)."""
+    c = res.config
+    fuel, ox = c.propellant.fuel, c.propellant.ox
+    s = res.stroke[k]
+    def valve_dp(m, rho, cda, opening):
+        a = cda * opening * s
+        return m * m / (2 * rho * a * a) if a > 1e-12 and m > 0 else 0.0
+    lines = {
+        "Fuel line": [("Chamber pressure", res.p_c[k]), ("Injector Δp", res.dp_inj_fuel[k]),
+                      ("Cooling jacket Δp", res.dp_jacket[k]),
+                      ("Mixing valve Δp", valve_dp(res.mdot_f[k], fuel.rho, c.valve_cda_fuel, c.fuel_valve))],
+        "LOX line": [("Chamber pressure", res.p_c[k]), ("Injector Δp", res.dp_inj_ox[k]),
+                     ("Cooling jacket Δp", 0.0),
+                     ("Mixing valve Δp", valve_dp(res.mdot_ox[k], ox.rho, c.valve_cda_ox, c.ox_valve))],
+    }
+    supply = {"Fuel line": c.p_fuel_supply, "LOX line": c.p_ox_supply}
+    for name, parts in lines.items():          # whatever is left over: the expander turbine (or rounding)
+        rest = supply[name] - sum(v for _, v in parts)
+        parts.append(("Turbine Δp" if (name == "Fuel line" and c.turbopump.cycle == "expander") else "Other",
+                      max(rest, 0.0)))
+    colors = {"Chamber pressure": "#2a6fdb", "Injector Δp": "#17a398", "Cooling jacket Δp": "#8e44ad",
+              "Mixing valve Δp": "#f3a712", "Turbine Δp": "#e4572e", "Other": "#cbd5e1"}
+    fig = go.Figure()
+    for seg in colors:
+        vals = [dict(p)[seg] / 1e5 if seg in dict(p) else 0.0 for p in lines.values()]
+        if max(vals) < 0.05:
+            continue
+        fig.add_trace(go.Bar(y=list(lines), x=vals, name=seg, orientation="h", marker_color=colors[seg],
+                             text=[f"{v:.1f}" if v >= 1.5 else "" for v in vals], textposition="inside",
+                             hovertemplate="%{x:.1f} bar<extra>" + seg + "</extra>"))
+    fig.update_layout(barmode="stack", title="Where the pump pressure goes (bar)", height=300, hovermode="closest",
+                      xaxis_title="Pressure (bar): bar length = pump discharge pressure")
+    return fig
+
+
+def jacket_cross_section(cfg):
+    """Cut through the engine at the throat: hot gas, copper liner and the cooling channels."""
+    j = cfg.jacket
+    rt = cfg.nozzle.throat_diameter / 2 * 1000            # mm
+    tw, w, h = j.wall_thickness * 1000, j.channel_width * 1000, j.channel_height * 1000
+    r1, r2 = rt + tw, rt + tw + h
+    fig = go.Figure()
+    th = np.linspace(0, 2 * np.pi, 200)
+    fig.add_trace(go.Scatter(x=rt * np.cos(th), y=rt * np.sin(th), fill="toself", fillcolor="#fb923c",
+                             line=dict(color="#ea580c"), name="hot gas", hoverinfo="name"))
+    ring_x = np.concatenate([r2 * 1.06 * np.cos(th), rt * np.cos(th[::-1])])
+    ring_y = np.concatenate([r2 * 1.06 * np.sin(th), rt * np.sin(th[::-1])])
+    fig.add_trace(go.Scatter(x=ring_x, y=ring_y, fill="toself", fillcolor="#b45309", line=dict(width=0),
+                             name=f"{j.material} liner + ribs", hoverinfo="name"))
+    xs, ys = [], []
+    for i in range(j.n_channels):
+        a = 2 * np.pi * i / j.n_channels
+        half = (w / 2) / r1
+        corners = [(r1, a - half), (r2, a - (w / 2) / r2), (r2, a + (w / 2) / r2), (r1, a + half), (r1, a - half)]
+        xs += [r * np.cos(t) for r, t in corners] + [None]
+        ys += [r * np.sin(t) for r, t in corners] + [None]
+    fig.add_trace(go.Scatter(x=xs, y=ys, fill="toself", fillcolor="#38bdf8", line=dict(color="#0284c7", width=0.5),
+                             name=f"{j.n_channels} coolant channels", hoverinfo="name"))
+    lim = r2 * 1.15
+    fig.update_layout(title=f"Cross-section at the throat ({j.n_channels} channels, {w:.1f} × {h:.1f} mm, "
+                            f"wall {tw:.1f} mm)", height=380, hovermode="closest",
+                      xaxis=dict(range=[-lim, lim], scaleanchor="y", title="mm"), yaxis=dict(range=[-lim, lim],
+                                                                                         title="mm"),
+                      legend=dict(orientation="h", y=-0.15))
+    return fig
+
+
+def isp_vs_altitude(rows):
+    """Isp and thrust of one engine at increasing altitude, coloured by nozzle regime."""
+    h = [r["h_km"] for r in rows]
+    fig = make_subplots(specs=[[{"secondary_y": True}]])
+    fig.add_trace(go.Scatter(x=h, y=[r["isp"] for r in rows], name="Isp (s)", mode="lines+markers",
+                             line=dict(color=COLORS[0], width=3),
+                             customdata=[r["regime"] for r in rows],
+                             hovertemplate="%{x:.0f} km · Isp %{y:.0f} s<br>%{customdata}<extra></extra>"))
+    fig.add_trace(go.Scatter(x=h, y=[r["thrust"] for r in rows], name="Thrust (kN)", mode="lines",
+                             line=dict(color=COLORS[1], width=2, dash="dot"),
+                             hovertemplate="%{y:.2f} kN<extra>thrust</extra>"), secondary_y=True)
+    ideal = [r["h_km"] for r in rows if r["regime"].startswith("Ideally")]
+    if ideal:
+        fig.add_vline(x=ideal[0], line=dict(color="#16a34a", dash="dash"), annotation_text="ideally expanded",
+                      annotation_font=dict(color="#16a34a"))
+    fig.update_layout(title="The same nozzle at different altitudes", height=340, hovermode="x unified",
+                      xaxis_title="Altitude (km)")
+    fig.update_yaxes(title_text="Isp (s)", secondary_y=False)
+    fig.update_yaxes(title_text="Thrust (kN)", secondary_y=True)
     return fig

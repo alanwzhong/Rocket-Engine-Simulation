@@ -99,24 +99,7 @@ def validation_all():
 
 
 # ---------------------------------------------------------------- missions
-BASIC_DEFAULTS = {"pump": dict(mdot_feed=5.0, chamber_volume=0.01, throat_diameter=0.06, expansion_ratio=8.0),
-                  "blowdown": dict(tank_p_init=200e5, tank_volume=0.05, valve_area=30e-6, chamber_volume=0.01,
-                                   throat_diameter=0.008, expansion_ratio=20.0)}
-
-
-def _run_mission(key, choices):
-    m = MISSIONS[key]
-    if m.kind == "full":
-        kw = {k: v for k, v in m.locked.items() if k not in ("propellant", "material")}
-        kw.update(choices)
-        geom = NozzleGeometry(kw.pop("throat_diameter", 0.062), kw.pop("expansion_ratio", 6.0))
-        kw.setdefault("chamber_volume", 1.1 * geom.At)          # the app's default L* = 1.1 m
-        return m.evaluate(simulate_engine(FullEngineConfig(PROPELLANTS[m.locked["propellant"]], geom, **kw)))
-    kw = dict(BASIC_DEFAULTS[m.locked["feed_mode"]]); kw.update(choices)
-    geom = NozzleGeometry(kw.pop("throat_diameter"), kw.pop("expansion_ratio"))
-    locked = {k: v for k, v in m.locked.items() if k != "gas"}
-    locked.setdefault("T_feed", locked.get("tank_T_init", 300.0))
-    return m.evaluate(simulate(EngineConfig(GASES[m.locked["gas"]], geom, **locked, **kw)))
+from game.missions import run_mission as _run_mission  # noqa: E402  (the app's defaults + player choices)
 
 
 def missions():

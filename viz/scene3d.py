@@ -5,6 +5,11 @@ Playback: "Play from start" always runs the whole burn from t = 0; "Resume" cont
 slider position; the slider scrubs. Frames are spaced by activity, so start-up and shutdown play
 in slow motion (the time is shown in the title).
 
+The engine lies on its side with the flow running left -> right (a final rotation, _turn, maps the
+build coordinates to the view), seen from the side through a cut-away wedge, with numbered stations
+(1 injector, 2 chamber, 3 throat, 4 exit) whose hover cards show live p, T, Mach and velocity, hover
+cards on the tanks, pumps, valves and jacket, and animated gauges underneath.
+
 A three-quarter cutaway of the chamber + nozzle is drawn as surfaces of revolution:
   * inner flow surface and the two cut planes ..... colored by local Mach number
   * outer skin ..................................... colored by gas-side wall temperature (full engine)
@@ -39,8 +44,10 @@ from core.cooling import chamber_length
 
 NX, NPHI = 48, 20
 CUT = 4.0 * np.pi / 3.0                           # revolve 240 deg; a 120 deg wedge is cut away
-PHI = np.linspace(0.0, CUT, NPHI)
-UC, US = math.cos(CUT), math.sin(CUT)             # direction of the second cut plane
+PHI0 = np.pi / 3.0                                # the removed wedge (300 deg -> 60 deg) faces the camera
+PHI = np.linspace(PHI0, PHI0 + CUT, NPHI)
+U0 = (math.cos(PHI0), math.sin(PHI0))             # first cut plane
+U1 = (math.cos(PHI0 + CUT), math.sin(PHI0 + CUT))  # second cut plane
 GREY, STEEL = "#8a8f98", "#5b6068"
 PLUME = [[0.0, "rgb(255,250,220)"], [0.25, "rgb(255,214,102)"], [0.6, "rgb(250,130,40)"], [1.0, "rgb(150,40,20)"]]
 SOLID_LIGHT = dict(ambient=0.7, diffuse=0.6, specular=0.2)
@@ -112,7 +119,7 @@ def _plume_xyz(x_exit, re, thrust_frac, pe, pa, supersonic, flowing, ns=18, nphi
     return X, Y, Z, np.outer(s, np.ones_like(ph))
 
 
-def build_scene(res, n_frames=N_FRAMES, height=760):
+def build_scene(res, n_frames=N_FRAMES, height=840):
     """Animated 3-D figure for a basic SimResult or a FullEngineResult."""
     cfg = res.config
     full = getattr(res, "kind", "basic") == "full"
@@ -161,8 +168,8 @@ def build_scene(res, n_frames=N_FRAMES, height=760):
               hovertemplate="Gas Mach %{intensity:.2f}<extra></extra>",
               lighting=dict(ambient=0.85, diffuse=0.4)), "flow")
     # the two cut planes folded into one sheet: wall -> axis -> wall
-    Xp = np.column_stack([UC * r, np.zeros(NX), r])
-    Yp = np.column_stack([US * r, np.zeros(NX), np.zeros(NX)])
+    Xp = np.column_stack([U1[0] * r, np.zeros(NX), U0[0] * r])
+    Yp = np.column_stack([U1[1] * r, np.zeros(NX), U0[1] * r])
     Zp = np.column_stack([-x, -x, -x])
     add(_mesh(Xp, Yp, Zp, intensity=np.outer(mach0, np.ones(3)), colorscale="Turbo",
               cmin=0, cmax=M_max, showscale=False, name="Gas",
@@ -183,7 +190,7 @@ def build_scene(res, n_frames=N_FRAMES, height=760):
     else:
         add(_solid(Xo, Yo, Zo, GREY, name="Wall"))
     # wall cut faces
-    for cx, cy in ((1.0, 0.0), (UC, US)):
+    for cx, cy in (U0, U1):
         add(_solid(np.column_stack([cx * r, cx * r_out]), np.column_stack([cy * r, cy * r_out]),
                    np.column_stack([-x, -x]), STEEL))
     # injector head (flat disk closing the chamber)
@@ -194,7 +201,7 @@ def build_scene(res, n_frames=N_FRAMES, height=760):
     # cooling channels drawn on the skin
     if regen:
         n_draw = 13
-        ph_c = np.linspace(0.05, CUT - 0.05, n_draw)
+        ph_c = np.linspace(PHI0 + 0.05, PHI0 + CUT - 0.05, n_draw)
         rr = r_out * 1.012
         cx_, cy_, cz_ = [], [], []
         for ph in ph_c:
@@ -225,7 +232,7 @@ def build_scene(res, n_frames=N_FRAMES, height=760):
 
     pipes = []       # (xs, ys, zs, color)
     r_big = max(rc, re) + skin
-    tank_r, tank_h, gap = 1.25 * rc, 2.6 * rc, 2.8 * rc
+    tank_r, tank_h, gap = 1.0 * rc, 2.1 * rc, 2.5 * rc
     z_t0 = z_top + gap
     valve_pts, tank_defs = [], []
     a_t = 1.55 * rc                                   # tank offset; +y is screen-right for the default camera
@@ -245,29 +252,27 @@ def build_scene(res, n_frames=N_FRAMES, height=760):
             mx, my = (re + skin) * 1.03 * math.cos(ph_p), (re + skin) * 1.03 * math.sin(ph_p)
             pipes.append(([0, 0, 0, px, px, mx], [a_t, a_t, a_t, py, py, my],
                           [z_t0, z_pump, z_valve, z_top + 0.05 * gap, -x_exit, -x_exit], "#d9822b"))
-            ring = np.linspace(0, CUT, 50)
+            ring = np.linspace(PHI0, PHI0 + CUT, 50)
             pipes.append(((re + skin) * 1.03 * np.cos(ring), (re + skin) * 1.03 * np.sin(ring),
                           np.full(50, -x_exit), "#d9822b"))
-            label(px, py, 0.5 * (z_top - x_exit), " cold fuel down to the jacket")
-            label(mx, my, -x_exit, "  jacket inlet manifold", "bottom right")
-            label(0.0, 1.25 * (rc + skin), -(x_inj + 0.12 * Lc), "  heated fuel enters injector")
         else:
             pipes.append(([0, 0, 0, 0, 0], [a_t, a_t, a_t, 0.0, 0.0],
                           [z_t0, z_pump, z_valve, z_top + 0.22 * gap, z_top], "#d9822b"))
         valve_pts.append((0.0, a_t, z_valve, "fuel"))
-        label(0.0, a_t, z_pump, "  fuel pump"); label(0.0, -a_t, z_pump, "LOX pump  ", "middle left")
-        label(0.0, a_t, z_valve, "  fuel mixing valve"); label(0.0, -a_t, z_valve, "LOX mixing valve  ", "middle left")
+        up, dn = a_t + 0.32 * rc, -a_t - 0.32 * rc
+        label(0.0, up, z_pump, "pump", "top left"); label(0.0, dn, z_pump, "pump", "bottom left")
+        label(0.0, up, z_valve, "valve", "top right"); label(0.0, dn, z_valve, "valve", "bottom right")
         add(go.Scatter3d(x=[0, 0], y=[a_t, -a_t], z=[z_pump, z_pump], mode="markers", name="Pumps",
-                         marker=dict(size=9, color="#34495e", symbol="circle"), hoverinfo="name"))
+                         marker=dict(size=9, color="#94a3b8", symbol="circle"), hoverinfo="skip"))
     elif cfg.feed_mode == "blowdown":
         tank_defs = [("gas", 0.0, 0.0, "#7fb3d5", res.p_t / max(float(res.p_t[0]), 1e-9), "gas tank (level = pressure)")]
         z_valve = z_top + 0.45 * gap
         pipes.append(([0, 0], [0, 0], [z_t0, z_top], "#7fb3d5"))
         valve_pts.append((0.0, 0.0, z_valve, "gas"))
-        label(0.0, 0.0, z_valve, "  valve")
+        label(0.0, 0.3 * rc, z_valve, "valve", "top center")
     else:
         pipes.append(([0, 0], [0, 0], [z_top + 0.7 * gap, z_top], "#d9822b"))
-        label(0.0, 0.0, z_top + 0.7 * gap, "  propellant feed")
+        label(0.0, 0.3 * rc, z_top + 0.7 * gap, "propellant in", "top center")
 
     # all pipes in one trace (one draw call); per-vertex colours, None breaks the line between pipes
     px_, py_, pz_, pc_ = [], [], [], []
@@ -293,9 +298,10 @@ def build_scene(res, n_frames=N_FRAMES, height=760):
             wx += [xc + tank_r * np.cos(ph)] * 2 + [None]; wy += [yc + tank_r * np.sin(ph)] * 2 + [None]
             wz += [z_t0, z_t0 + tank_h, None]
         add(_solid(*level_surface(xc, yc, frac[k_show]), col, opacity=0.9, name=nm), "lvl_" + key)
-        label(xc, yc, z_t0 + tank_h * 1.07, nm, "top center")
+        label(xc, yc + 1.25 * tank_r * (1 if yc >= 0 else -1), z_t0 + 0.5 * tank_h, nm,
+              "top center" if yc >= 0 else "bottom center")
     if tank_defs:
-        add(go.Scatter3d(x=wx, y=wy, z=wz, mode="lines", line=dict(width=2, color="#90a4ae"), hoverinfo="skip",
+        add(go.Scatter3d(x=wx, y=wy, z=wz, mode="lines", line=dict(width=2, color="#64748b"), hoverinfo="skip",
                          showlegend=False))
 
     # valves
@@ -311,19 +317,120 @@ def build_scene(res, n_frames=N_FRAMES, height=760):
         add(go.Scatter3d(x=[v[0] for v in valve_pts], y=[v[1] for v in valve_pts], z=[v[2] for v in valve_pts],
                          mode="markers", name="Valves",
                          marker=dict(size=10, symbol="diamond", color=valve_colors(k_show),
-                                     line=dict(color="#222", width=1)), hoverinfo="name"), "valves")
+                                     line=dict(color="#222", width=1)), hoverinfo="skip"), "valves")
 
-    # labels on the screen-left side of the engine for the default camera
-    eye = (1.20, 0.17) if full else (1.05, -0.62)
-    az = math.atan2(eye[1], eye[0])
-    lx, ly = math.sin(az), -math.cos(az)              # unit vector pointing screen-left
-    for rad, zz, text in ((rc, -(x_inj + 0.5 * Lc), "combustion chamber  "), (rc, -x_inj, "injector  "),
-                          (rt, 0.0, "throat  "), (0.5 * (rt + re), -x_exit * 0.6, "nozzle  ")):
-        d = 1.12 * (rad + skin)
-        label(lx * d, ly * d, zz, text, "middle left")
+    # component names under the engine (old -y is "down" once the scene is turned horizontal)
+    x_conv = float(x[np.argmax(r < rc * 0.995)]) if np.any(r < rc * 0.995) else 0.5 * x_inj
+    for rad, zz, text in ((rc, -(x_inj + 0.5 * (x_conv - x_inj)), "combustion chamber"),
+                          (rt, 0.0, "throat"), (0.5 * (rt + re), -0.6 * x_exit, "nozzle")):
+        label(0.0, -1.18 * (max(rad, rt) + skin) - 0.15 * rc, zz, text, "bottom center")
     add(go.Scatter3d(x=labels["x"], y=labels["y"], z=labels["z"], text=labels["text"], mode="text",
-                     textposition=labels["pos"], textfont=dict(size=11, color="#2c3e50"),
+                     textposition=labels["pos"], textfont=dict(size=13, color="#e2e8f0"),
                      hoverinfo="skip", showlegend=False))
+
+    # ---------------- numbered stations with hover cards ----------------
+    # 1 injector face · 2 end of the chamber · 3 throat · 4 nozzle exit. Hover text is refreshed every frame.
+    st_x = [x_inj, x_inj + 0.5 * (x_conv - x_inj), 0.0, x_exit]
+    st_y = 1.30 * r_big + 0.25 * rc
+    st_idx = [int(np.argmin(np.abs(x - xs))) for xs in st_x]
+
+    def choked(k):
+        return res.mdot_out[k] > 0 and not res.regime[k].startswith(("Subsonic", "No flow"))
+
+    def state(k, i):
+        """Static p, T, Mach and velocity at grid point i; the throat uses the exact critical state when choked."""
+        g = gas_at(k)
+        if i == st_idx[2] and choked(k):
+            gm = g.gamma
+            M, T = 1.0, res.T_c[k] * 2.0 / (gm + 1.0)
+            p_ = res.p_c[k] * (2.0 / (gm + 1.0)) ** (gm / (gm - 1.0))
+            return M, p_, T, math.sqrt(gm * g.R * T)
+        pr = profs[k]
+        M = pr["M"][i]
+        T = pr["T_T0"][i] * res.T_c[k]
+        return M, pr["p_p0"][i] * res.p_c[k], T, M * math.sqrt(g.gamma * g.R * max(T, 1.0))
+
+    def station_cards(k):
+        fl = res.mdot_out[k] > 0
+        def line(i):
+            M, p_, T, V = state(k, st_idx[i])
+            return f"p {p_/1e5:.2f} bar · T {T:.0f} K<br>Mach {M:.2f} · V {V:.0f} m/s"
+        inflow = (f"O/F {res.of_in[k]:.2f} · " if full and np.isfinite(res.of_in[k]) else "") + \
+                 f"ṁ in {res.mdot_in[k]:.2f} kg/s"
+        exit_ = (f"{res.regime[k]}<br>Mach {res.Me[k]:.2f} · p_e {res.pe[k]/1e5:.3f} bar vs p_a {pa[k]/1e5:.3f} bar"
+                 f"<br>thrust {res.thrust[k]/1e3:.2f} kN · Isp {res.isp[k]:.0f} s") if fl else "no flow"
+        return [
+            f"<b>① Injector face</b> (SSSF)<br>propellant enters the chamber and burns<br>{inflow}<br>{line(0)}",
+            f"<b>② Combustion chamber</b> (transient control volume)<br>stores gas: fills at start-up, empties at "
+            f"shutdown<br>gas stored {res.m_c[k]*1000:.1f} g · L* {cfg.chamber_volume/geom.At:.2f} m<br>{line(1)}",
+            f"<b>③ Throat</b> (narrowest point)<br>" + ("flow reaches Mach 1: choked<br>" if choked(k)
+                                                       else "not choked<br>")
+            + f"ṁ {res.mdot_out[k]:.2f} kg/s<br>{line(2)}",
+            f"<b>④ Nozzle exit</b> (SSSF: expands the gas)<br>{exit_}",
+        ]
+
+    add(go.Scatter3d(x=[0.0] * 4, y=[st_y] * 4, z=[-v for v in st_x], mode="markers+text", text=["1", "2", "3", "4"],
+                     textfont=dict(size=13, color="#0f172a"), textposition="middle center",
+                     marker=dict(size=17, color="#f8fafc", line=dict(color="#0f172a", width=2)),
+                     hovertext=station_cards(k_show), hoverinfo="text", name="Stations"), "stations")
+    # dotted guide lines from each station marker down to the engine wall
+    gx, gy, gz = [], [], []
+    for xs, i in zip(st_x, st_idx):
+        gx += [0.0, 0.0, None]; gy += [st_y, r_out[i] * U0[1] + 0.0, None]; gz += [-xs, -xs, None]
+    add(go.Scatter3d(x=gx, y=gy, z=gz, mode="lines", line=dict(color="#94a3b8", width=2, dash="dot"),
+                     hoverinfo="skip", showlegend=False))
+
+    # component cards (tanks, pumps, valves, jacket): small info markers with hover text
+    from core.flow_devices import pump_power as _pump_power
+    info_pts, info_names = [], []
+    if full:
+        fuel, ox = cfg.propellant.fuel, cfg.propellant.ox
+        for key_, xc, yc, col, frac, nm in tank_defs:
+            info_pts.append((xc, yc, z_t0 + 0.5 * tank_h)); info_names.append("tank_" + key_)
+        info_pts += [(0.0, a_t, z_pump), (0.0, -a_t, z_pump), (0.0, a_t, z_valve), (0.0, -a_t, z_valve)]
+        info_names += ["pump_fuel", "pump_ox", "valve_fuel", "valve_ox"]
+        if regen:
+            info_pts.append((mx, my, -x_exit)); info_names.append("jacket")
+    elif cfg.feed_mode == "blowdown":
+        info_pts += [(0.0, 0.0, z_t0 + 0.5 * tank_h), (0.0, 0.0, z_valve)]; info_names += ["tank_gas", "valve_gas"]
+
+    def info_cards(k):
+        out = []
+        for nm in info_names:
+            if nm == "tank_fuel":
+                out.append(f"<b>{cfg.propellant.fuel.name} tank</b> (transient CV)<br>{res.m_ft[k]:.1f} of "
+                           f"{cfg.m_fuel_tank0:.0f} kg left")
+            elif nm == "tank_ox":
+                out.append(f"<b>LOX tank</b> (transient CV)<br>{res.m_ot[k]:.1f} of {cfg.m_ox_tank0:.0f} kg left")
+            elif nm in ("pump_fuel", "pump_ox"):
+                f_ = nm == "pump_fuel"
+                liq, m_, p_out = (fuel, res.mdot_f[k], cfg.p_fuel_supply) if f_ else (ox, res.mdot_ox[k], cfg.p_ox_supply)
+                W = _pump_power(m_, 3e5, p_out, liq.rho, cfg.pump_efficiency)
+                out.append(f"<b>{'Fuel' if f_ else 'LOX'} pump</b> (SSSF)<br>3 → {p_out/1e5:.0f} bar · "
+                           f"ṁ {m_:.2f} kg/s<br>shaft power {W/1e3:.1f} kW")
+            elif nm in ("valve_fuel", "valve_ox"):
+                f_ = nm == "valve_fuel"
+                opening = res.stroke[k] * (cfg.fuel_valve if f_ else cfg.ox_valve)
+                out.append(f"<b>{'Fuel' if f_ else 'LOX'} mixing valve</b> (SSSF)<br>opening {100*opening:.0f}% · "
+                           f"ṁ {(res.mdot_f if f_ else res.mdot_ox)[k]:.2f} kg/s")
+            elif nm == "jacket":
+                js = res.jackets[k]
+                out.append(f"<b>Cooling jacket</b> (SSSF heat exchanger)<br>heat to fuel {res.Q_regen[k]/1e3:.0f} kW"
+                           f"<br>fuel {cfg.propellant.fuel.T_tank:.0f} → {res.T_fuel_inj[k]:.0f} K · "
+                           f"Δp {res.dp_jacket[k]/1e5:.1f} bar<br>hottest wall {res.T_wg_max[k]:.0f} K "
+                           f"(limit {cfg.jacket.T_wall_limit:.0f} K)")
+            elif nm == "tank_gas":
+                out.append(f"<b>Gas tank</b> (transient CV)<br>p {res.p_t[k]/1e5:.1f} bar · T {res.T_t[k]:.0f} K"
+                           f"<br>{res.m_t[k]:.3f} kg left")
+            elif nm == "valve_gas":
+                out.append(f"<b>Valve</b> (SSSF)<br>ṁ {res.mdot_in[k]:.3f} kg/s")
+        return out
+
+    if info_pts:
+        add(go.Scatter3d(x=[q[0] for q in info_pts], y=[q[1] for q in info_pts], z=[q[2] for q in info_pts],
+                         mode="markers", marker=dict(size=7, color="#38bdf8", symbol="circle",
+                                                     line=dict(color="#0f172a", width=1)),
+                         hovertext=info_cards(k_show), hoverinfo="text", name="Components"), "info")
 
     # ---------------- moving flow markers ----------------
     # Dots that travel along the pipes, up the cooling channels and down through the nozzle whenever
@@ -370,8 +477,8 @@ def build_scene(res, n_frames=N_FRAMES, height=760):
         r_loc = np.interp(xs_, x, r, right=re)
         X, Y, Z = [], [], []
         for frac in (0.25, 0.55, 0.82):
-            for cx_dir, cy_dir in ((1.0, 0.0), (UC, US)):     # both cut planes
-                X += list(cx_dir * frac * r_loc * 1.0 + (0.004 * rt if cx_dir == 1.0 else 0.0))
+            for cx_dir, cy_dir in (U0, U1):                   # both cut planes
+                X += list(cx_dir * frac * r_loc)
                 Y += list(cy_dir * frac * r_loc); Z += list(-xs_)
         return X, Y, Z
 
@@ -393,6 +500,21 @@ def build_scene(res, n_frames=N_FRAMES, height=760):
             s += (f"  ·  O/F {of}  ·  T_c {res.T_c[k]:.0f} K  ·  wall {res.T_wg_max[k]:.0f} K"
                   f"  ·  fuel {res.T_fuel_inj[k]:.0f} K") if res.mdot_in[k] > 1e-9 else "  ·  valves closed"
         return s + f"  ·  {res.regime[k]}"
+
+    # ---------------- gauges (animated with the scene) ----------------
+    gauges = _gauge_specs(res, full)
+    g_first = len(traces)
+    for n_g, gs in enumerate(gauges):
+        w = 1.0 / len(gauges)
+        traces.append(go.Indicator(
+            mode="gauge+number", value=gs["value"](k_show), domain=dict(x=[n_g * w + 0.02, (n_g + 1) * w - 0.02],
+                                                                        y=[0.0, 0.17]),
+            title=dict(text=gs["title"], font=dict(size=13, color="#cbd5e1")),
+            number=dict(font=dict(size=24, color="#f8fafc"), valueformat=gs["fmt"]),
+            gauge=dict(axis=dict(range=[0, gs["max"]], tickfont=dict(size=10, color="#94a3b8"), nticks=4),
+                       bar=dict(color=gs["color"], thickness=0.3), bgcolor="#1e293b", borderwidth=0,
+                       threshold=dict(line=dict(color="#ef4444", width=3), thickness=0.8, value=gs["limit"])
+                       if gs.get("limit") else None)))
 
     frames = []
     for n_f, k in enumerate(idx):
@@ -416,32 +538,42 @@ def build_scene(res, n_frames=N_FRAMES, height=760):
         data.append(go.Scatter3d(x=lx_, y=ly_, z=lz_, marker=dict(color=lc_))); tr.append(dyn["ldots"])
         gx_, gy_, gz_ = gas_dots(k, phase)
         data.append(go.Scatter3d(x=gx_, y=gy_, z=gz_)); tr.append(dyn["gdots"])
-        frames.append(go.Frame(name=str(k), data=data, traces=tr))
+        data.append(go.Scatter3d(hovertext=station_cards(k))); tr.append(dyn["stations"])
+        if "info" in dyn:
+            data.append(go.Scatter3d(hovertext=info_cards(k))); tr.append(dyn["info"])
+        for n_g, gs in enumerate(gauges):
+            data.append(go.Indicator(value=gs["value"](k))); tr.append(g_first + n_g)
+        frames.append(go.Frame(name=str(k), data=[_turn(d) for d in data], traces=tr))
 
-    # ---------------- layout ----------------
+    # ---------------- layout: engine lying horizontally, flow left -> right ----------------
+    traces = [_turn(t) for t in traces]
     z_min = -(x_exit + re * 5.2)
-    z_max = (z_t0 + tank_h * 1.55) if tank_defs else (z_top + gap)
-    half = max(re * 2.6, 1.35 * r_big, (a_t + tank_r) * 1.05 if full else tank_r * 1.3)
-    rng = dict(x=[-half, half], y=[-half, half], z=[z_min, z_max])
-    zr = (z_max - z_min) / (2 * half)
-    ar = dict(x=1 / max(zr, 1), y=1 / max(zr, 1), z=zr / max(zr, 1))      # longest side = 1
+    z_max = (z_t0 + tank_h * 1.15) if tank_defs else (z_top + gap)
+    half = max(re * 1.9, 1.35 * r_big + 0.6 * rc, (a_t + tank_r) * 1.15 if full else tank_r * 1.3)
+    L = z_max - z_min                                 # axial extent (new x)
+    w = 2 * half
     axis = dict(visible=False, showbackground=False)
+    bg = "#0b1220"
     fig = go.Figure(data=traces, frames=frames)
     play = dict(frame=dict(duration=FRAME_MS, redraw=True), mode="immediate", transition=dict(duration=0))
     fig.update_layout(
-        height=height, margin=dict(l=0, r=0, t=36, b=150),
-        title=dict(text=("Full engine" if full else "Chamber + nozzle") + " · 3-D cutaway (drag to rotate)",
-                   font=dict(size=13), x=0.01),
+        height=height, margin=dict(l=0, r=0, t=40, b=120), paper_bgcolor=bg, hovermode="closest",
+        font=dict(color="#e2e8f0"),
+        title=dict(text=("Full engine" if full else "Chamber + nozzle")
+                   + " · side cutaway (drag to rotate · scroll to zoom · hover the numbered stations and blue dots)",
+                   font=dict(size=14, color="#e2e8f0"), x=0.01),
         uirevision="keep", showlegend=False,
-        scene=dict(xaxis=dict(range=rng["x"], **axis), yaxis=dict(range=rng["y"], **axis),
-                   zaxis=dict(range=rng["z"], **axis), aspectmode="manual",
-                   aspectratio=ar,
-                   camera=dict(eye=dict(x=1.20, y=0.17, z=0.10) if full else dict(x=1.05, y=-0.62, z=0.10),
-                               center=dict(x=0, y=0, z=0.0))),
-        # Controls sit in the bottom margin, below the 3-D scene, so nothing is clipped.
+        hoverlabel=dict(bgcolor="#0f172a", bordercolor="#38bdf8", font=dict(size=13, color="#f8fafc"), align="left"),
+        scene=dict(domain=dict(x=[0.0, 0.94], y=[0.22, 1.0]), bgcolor=bg,
+                   xaxis=dict(range=[-z_max, -z_min], **axis), yaxis=dict(range=[-half, half], **axis),
+                   zaxis=dict(range=[-half, half], **axis), aspectmode="manual",
+                   aspectratio=dict(x=1.0, y=w / L, z=w / L),
+                   camera=dict(eye=dict(x=-0.02, y=-0.60 if full else -0.42, z=0.30 if full else 0.22),
+                               center=dict(x=-0.02, y=0.0, z=0.02),
+                               up=dict(x=0, y=0, z=1), projection=dict(type="perspective"))),
         updatemenus=[dict(type="buttons", direction="left", showactive=False, x=0.0, y=0.0, xanchor="left",
-                          yanchor="top", pad=dict(l=10, t=96), font=dict(size=13),
-                          bgcolor="#f0f2f6", bordercolor="#9aa0a6", buttons=[
+                          yanchor="top", pad=dict(l=10, t=70), font=dict(size=13, color="#0f172a"),
+                          bgcolor="#e2e8f0", bordercolor="#64748b", buttons=[
                               dict(label="▶  Play from start", method="animate",
                                    args=[None, dict(play, fromcurrent=False)]),
                               dict(label="⏵  Resume", method="animate",
@@ -449,13 +581,60 @@ def build_scene(res, n_frames=N_FRAMES, height=760):
                               dict(label="⏸  Pause", method="animate",
                                    args=[[None], dict(frame=dict(duration=0, redraw=False), mode="immediate",
                                                       transition=dict(duration=0))])])],
-        # Each step's label is that frame's readout; tick labels are hidden (transparent) and the active
-        # step's label is shown as the current value above the slider.
-        sliders=[dict(active=idx.index(k_show), x=0.02, len=0.96, y=0.0, yanchor="top", pad=dict(t=34, b=0),
+        sliders=[dict(active=idx.index(k_show), x=0.02, len=0.96, y=0.0, yanchor="top", pad=dict(t=22, b=0),
                       currentvalue=dict(visible=True, prefix="", xanchor="left", offset=8,
-                                        font=dict(size=12, color="#2c3e50")),
-                      ticklen=3, font=dict(size=1, color="rgba(0,0,0,0)"),
+                                        font=dict(size=13, color="#e2e8f0")),
+                      ticklen=3, font=dict(size=1, color="rgba(0,0,0,0)"), bgcolor="#334155",
+                      bordercolor="#64748b", activebgcolor="#38bdf8",
                       steps=[dict(label=readout(k), method="animate",
                                   args=[[str(k)], dict(mode="immediate", frame=dict(duration=0, redraw=True),
                                                        transition=dict(duration=0))]) for k in idx])])
     return fig
+
+
+def _gauge_specs(res, full):
+    """Gauges under the engine: value(k) per frame, range, colour and an optional red limit line."""
+    c = res.config
+    F = max(float(res.thrust.max()), 1e-9)
+    specs = [dict(title="Thrust (kN)", value=lambda k: float(res.thrust[k]) / 1e3, max=1.15 * F / 1e3, fmt=".2f",
+                  color="#f97316"),
+             dict(title="Chamber pressure (bar)", value=lambda k: float(res.p_c[k]) / 1e5,
+                  max=1.15 * float(res.p_c.max()) / 1e5, fmt=".1f", color="#3b82f6"),
+             dict(title="Isp (s)", value=lambda k: float(res.isp[k]), max=1.15 * max(float(res.isp.max()), 1.0),
+                  fmt=".0f", color="#22c55e")]
+    if full:
+        lim = c.jacket.T_wall_limit
+        specs += [dict(title="Hottest wall (K)", value=lambda k: float(res.T_wg_max[k]),
+                       max=max(1.3 * lim, 1.05 * float(res.T_wg_max.max())), fmt=".0f", color="#a855f7", limit=lim),
+                  dict(title="Mixture ratio O/F", value=lambda k: float(np.nan_to_num(res.of_in[k])),
+                       max=1.25 * c.propellant.of_max, fmt=".2f", color="#14b8a6")]
+    else:
+        specs += [dict(title="Chamber temperature (K)", value=lambda k: float(res.T_c[k]),
+                       max=1.15 * float(res.T_c.max()), fmt=".0f", color="#ef4444"),
+                  dict(title="Mass flow (kg/s)", value=lambda k: float(res.mdot_out[k]),
+                       max=1.15 * max(float(res.mdot_out.max()), 1e-6), fmt=".3f", color="#14b8a6")]
+    return specs
+
+
+def _neg(a):
+    """Negate coordinates, keeping None gaps (used to break polylines)."""
+    if a is None:
+        return None
+    a = list(a) if not isinstance(a, np.ndarray) else a
+    if isinstance(a, list) and any(v is None for v in a):
+        return [None if v is None else -float(v) for v in a]
+    return -np.asarray(a, dtype=np.float32)
+
+
+def _turn(tr):
+    """
+    Lay the engine on its side. The scene is built with the engine axis along -z (flow downward);
+    this rotation maps (x, y, z) -> (-z, -x, y): flow runs left -> right along +x, the cut-away wedge
+    faces a camera on the -y side, and the old +y (fuel side) points up. A proper rotation (det = +1),
+    so surface normals and lighting are unchanged.
+    """
+    if not hasattr(tr, "z") or tr.z is None:
+        return tr
+    x0, y0, z0 = tr.x, tr.y, tr.z
+    tr.x, tr.y, tr.z = _neg(z0), _neg(x0), (y0 if isinstance(y0, np.ndarray) else list(y0))
+    return tr

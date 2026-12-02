@@ -1,0 +1,3 @@
+[theme]
+# one calm accent colour for primary buttons, the selected nav item and segmented controls
+primaryColor = "#0284c7"
