@@ -6,9 +6,11 @@ UI layer only. All thermodynamics lives in core/; missions in game/; drawings in
 """
 from __future__ import annotations
 
+import html
 import json
 from dataclasses import replace
 from datetime import datetime
+from functools import partial
 
 import numpy as np
 import pandas as pd
@@ -125,6 +127,126 @@ def _metric_row(items):
     cols = st.columns(len(items))
     for col, (label, value, delta, color) in zip(cols, items):
         col.metric(label, value, delta, delta_color=color)
+
+
+def _fmt_table_cell(val, col: str) -> str:
+    """Format a table value cleanly while preserving small error precision."""
+    if val is None or (isinstance(val, (float, np.floating)) and np.isnan(val)):
+        return "—"
+    if isinstance(val, (bool, np.bool_)):
+        return "Yes" if val else "No"
+    if isinstance(val, (int, np.integer)):
+        return f"{int(val)}"
+    if isinstance(val, (float, np.floating)):
+        x = float(val)
+        cname = col.lower()
+        if "error" in cname:
+            return "0.00" if x == 0 else f"{x:.2e}"
+        if "tol" in cname:
+            return f"{x:.3g}"
+        ax = abs(x)
+        if ax == 0:
+            return "0"
+        if ax < 1e-3 or ax >= 1e6:
+            return f"{x:.3e}"
+        if ax >= 100:
+            return f"{x:.1f}"
+        if ax >= 10:
+            return f"{x:.2f}"
+        return f"{x:.5g}"
+    return str(val)
+
+
+def _table_css(dark: bool) -> str:
+    """Theme-aware dashboard table CSS compatible with light and dark modes."""
+    if dark:
+        bg, hdr_bg, border = "#131720", "#1b2230", "#293245"
+        row_alt, row_hover = "rgba(255,255,255,0.025)", "rgba(148,163,184,0.09)"
+        ink, hdr_ink, line = "#e2e8f0", "#94a3b8", "#1f2737"
+        p_bg, p_ink, p_bd = "rgba(16,185,129,0.16)", "#34d399", "rgba(52,211,153,0.34)"
+        f_bg, f_ink, f_bd = "rgba(239,68,68,0.16)", "#f87171", "rgba(248,113,113,0.34)"
+        shadow = "none"
+    else:
+        bg, hdr_bg, border = "#ffffff", "#f8fafc", "#e2e8f0"
+        row_alt, row_hover = "#fbfdff", "#f1f5f9"
+        ink, hdr_ink, line = "#0f172a", "#475569", "#f1f5f9"
+        p_bg, p_ink, p_bd = "#ecfdf5", "#047857", "#a7f3d0"
+        f_bg, f_ink, f_bd = "#fef2f2", "#b91c1c", "#fecaca"
+        shadow = "0 1px 2px rgba(15,23,42,0.04)"
+    return (
+        f"<style>"
+        f".lab-tbl-wrap{{background:{bg};border:1px solid {border};border-radius:10px;"
+        f"overflow:hidden;margin:0.25rem 0 0.85rem 0;box-shadow:{shadow};}}"
+        f".lab-tbl-scroll{{overflow-x:auto;overflow-y:auto;}}"
+        f".lab-tbl{{width:100%;border-collapse:collapse;font-size:0.875rem;line-height:1.45;"
+        f"font-variant-numeric:tabular-nums;color:{ink};margin:0;}}"
+        f".lab-tbl thead th{{position:sticky;top:0;z-index:1;background:{hdr_bg};color:{hdr_ink};"
+        f"border-bottom:1px solid {border};font-size:0.78rem;font-weight:600;letter-spacing:0.025em;"
+        f"padding:10px 14px;text-align:left;white-space:nowrap;}}"
+        f".lab-tbl thead th.num{{text-align:right;}}"
+        f".lab-tbl thead th.status{{text-align:center;}}"
+        f".lab-tbl tbody td{{padding:9px 14px;border-bottom:1px solid {line};vertical-align:middle;}}"
+        f".lab-tbl tbody tr:last-child td{{border-bottom:none;}}"
+        f".lab-tbl tbody tr:nth-child(even){{background:{row_alt};}}"
+        f".lab-tbl tbody tr:hover{{background:{row_hover};}}"
+        f".lab-tbl td.key{{font-weight:600;max-width:220px;}}"
+        f".lab-tbl td.num{{text-align:right;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;"
+        f"font-size:0.83rem;white-space:nowrap;}}"
+        f".lab-tbl td.status{{text-align:center;white-space:nowrap;}}"
+        f".lab-badge{{display:inline-flex;align-items:center;gap:6px;padding:2px 10px;border-radius:999px;"
+        f"font-size:0.76rem;font-weight:600;letter-spacing:0.02em;line-height:1.4;}}"
+        f".lab-badge.pass{{background:{p_bg};color:{p_ink};border:1px solid {p_bd};}}"
+        f".lab-badge.fail{{background:{f_bg};color:{f_ink};border:1px solid {f_bd};}}"
+        f".lab-dot{{width:6px;height:6px;border-radius:50%;background:currentColor;display:inline-block;}}"
+        f"</style>"
+    )
+
+
+def render_table(data, *, status_cols=("Pass", "Status"), status_labels=("Pass", "Fail"),
+                 index_label: str | None = None, num_cols=(), max_height: int | None = None):
+    """Render a light/dark-aware HTML dashboard table with status pills instead of default checkmarks."""
+    df = data.copy() if isinstance(data, pd.DataFrame) else pd.DataFrame(data)
+    if df.empty:
+        return
+    if index_label is not None:
+        df.insert(0, index_label, [str(x) for x in df.index])
+        df = df.reset_index(drop=True)
+    if max_height is None and len(df) > 10:
+        max_height = 400
+    cols = list(df.columns)
+    num_set = set(num_cols)
+    for c in cols:
+        if c not in status_cols and pd.api.types.is_numeric_dtype(df[c]) and not pd.api.types.is_bool_dtype(df[c]):
+            num_set.add(c)
+    ths = []
+    for c in cols:
+        cls = "status" if c in status_cols else ("num" if c in num_set else "")
+        disp = html.escape(plots._label(str(c)))
+        ths.append(f"<th class='{cls}'>{disp}</th>" if cls else f"<th>{disp}</th>")
+    rows_html = []
+    for _, row in df.iterrows():
+        tds = []
+        for idx, c in enumerate(cols):
+            val = row[c]
+            if c in status_cols:
+                ok = val in (True, np.bool_(True), "Pass", "PASS", "Met", "Yes")
+                scls = "pass" if ok else "fail"
+                slabel = html.escape(status_labels[0] if ok else status_labels[1])
+                cell = f"<span class='lab-badge {scls}'><span class='lab-dot'></span>{slabel}</span>"
+                tds.append(f"<td class='status'>{cell}</td>")
+            else:
+                text = html.escape(_fmt_table_cell(val, str(c)))
+                ccls = "num" if c in num_set else ("key" if idx == 0 else "")
+                tds.append(f"<td class='{ccls}'>{text}</td>" if ccls else f"<td>{text}</td>")
+        rows_html.append(f"<tr>{''.join(tds)}</tr>")
+    scroll_style = f" style='max-height:{int(max_height)}px;'" if max_height else ""
+    body = (
+        f"{_table_css(plots.DARK)}"
+        f"<div class='lab-tbl-wrap'><div class='lab-tbl-scroll'{scroll_style}>"
+        f"<table class='lab-tbl'><thead><tr>{''.join(ths)}</tr></thead>"
+        f"<tbody>{''.join(rows_html)}</tbody></table></div></div>"
+    )
+    st.html(body)
 
 
 def basic_controls(prefix: str, locked: dict | None = None, collapsed=False) -> EngineConfig:
@@ -417,8 +539,8 @@ def climb_section(res, key):
 
 
 def validation_table(checks):
-    st.dataframe(pd.DataFrame([{"Check": c["check"], "Relative error": f"{c['rel_error']:.2e}",
-                                "Pass": "✅" if c["passed"] else "❌"} for c in checks]), hide_index=True)
+    render_table([{"Check": c["check"], "Relative error": f"{c['rel_error']:.2e}",
+                   "Status": bool(c["passed"])} for c in checks], num_cols=("Relative error",))
 
 
 def steady_section(res, key):
@@ -434,8 +556,7 @@ def steady_section(res, key):
         return
     st.plotly_chart(plots.steady_vs_transient(res, sp), theme=None, key=key + "_svt")
     fmt = lambda v: "—" if v is None else f"{v:.3g}" if abs(v) < 1 else f"{v:,.2f}"
-    st.dataframe(pd.DataFrame([{k: (fmt(v) if not isinstance(v, str) else v) for k, v in r.items()} for r in rows]),
-                 hide_index=True)
+    render_table([{k: (fmt(v) if not isinstance(v, str) else v) for k, v in r.items()} for r in rows])
     t_s = performance.settling_time(res, sp["p_c"])
     st.caption(f"Steady prediction: {sp['note']}. The transient run adds what steady analysis cannot see: the chamber "
                "is a storage volume that must fill before it reaches the steady point, and it empties after shutdown. "
@@ -599,7 +720,7 @@ def show_full(res, key="full"):
         if not cfg.turbopump.active:
             rows = [r for r in rows if r[0] != "Turbine"]
         st.markdown("**Every component at the steady part of the burn**")
-        st.dataframe(pd.DataFrame(rows, columns=["Component", "Type", "Operating condition"]), hide_index=True)
+        render_table(pd.DataFrame(rows, columns=["Component", "Type", "Operating condition"]))
         st.markdown("**Conservation & consistency checks**")
         validation_table(validation.engine_checks(res))
         downloads(res, key)
@@ -653,7 +774,7 @@ def power_section(res, key):
                    f"- Turbine **{res.turbine_power[k]/1e3:.1f} kW** × η_m {cfg.turbopump.mechanical_efficiency:.2f} "
                    f"= {delivered_power(cfg, res.turbine_power[k])/1e3:.1f} kW to the shaft, pumps need "
                    f"**{res.pump_power[k]/1e3:.1f} kW**: "
-                   + ("**cycle closes** ✅" if margin >= 0 else "**cycle does not close** ❌"))
+                   + ("**cycle closes** (margin >= 0)" if margin >= 0 else "**cycle does not close**"))
         b.caption("Closed cycle: no propellant is dumped, but the turbine can only use the heat the jacket picks up, "
                   "which limits how high the chamber pressure can go.")
 
@@ -858,13 +979,14 @@ def page_missions():
             st.markdown("### :material/emoji_events: Campaign complete. You are the program's Chief Engineer.")
     else:
         st.error(icon=":material/cancel:", body=f"NOT YET (attempt {n_try}): {n_ok} of {len(out.objectives)} objectives met. Adjust and try again.")
-    st.dataframe(pd.DataFrame([{"": "✅" if o.ok else "❌", "Objective": o.name, "Required": o.target,
-                                "Your engine": o.actual} for o in out.objectives]), hide_index=True)
+    render_table([{"Status": bool(o.ok), "Objective": o.name, "Required": o.target,
+                   "Your engine": o.actual} for o in out.objectives], status_labels=("Met", "Missed"))
     st.caption(("Score: " if out.passed else "Score if all objectives were met: ") + out.score_text)
     for tip in out.tips:
         st.markdown(":material/lightbulb: " + tip)
     a, b = st.columns([1, 2])
-    save_button(a, res, "ms_" + key, f"{lv.chapter.split(' · ')[0]} · attempt {n_try}" + (" ✅" if out.passed else " ❌"))
+    tag = "passed" if out.passed else "missed"
+    save_button(a, res, "ms_" + key, f"{lv.chapter.split(' · ')[0]} · attempt {n_try} ({tag})")
     b.caption("Save a failing and a passing attempt, then open Comparison Mode to see exactly what changed.")
     st.divider()
     (show_full if full else show_basic)(res, "ms_" + key)
@@ -962,7 +1084,7 @@ def page_compare():
     metrics = [performance.comparison_metrics(r) for r in runs]
 
     st.markdown("#### Time histories")
-    st.plotly_chart(plots.comparison_history(runs, chosen), theme=None, key="cmp_hist")
+    history_tabs(plots.comparison_tabs(runs, chosen), "cmp")
 
     st.markdown("#### Energy transfer over the whole run")
     st.plotly_chart(plots.energy_comparison(metrics, chosen), theme=None, key="cmp_energy")
@@ -982,7 +1104,7 @@ def page_compare():
         table["Difference (2nd − 1st)"] = [
             fmt(b[k] - a[k]) if isinstance(a[k], (int, float)) and isinstance(b[k], (int, float)) else "—"
             for k in a]
-    st.dataframe(table)
+    render_table(table, index_label="Quantity")
     st.download_button("Download this table (CSV)", export.to_csv(table.reset_index(names="Quantity")),
                        file_name="comparison.csv", mime="text/csv", key="cmp_dl")
     with st.expander("Run settings and design-point values"):
@@ -990,7 +1112,7 @@ def page_compare():
         for lab, r in zip(chosen, runs):
             for name, v in r.summary().items():
                 settings.setdefault(name, {})[lab] = fmt(v)
-        st.dataframe(pd.DataFrame(settings).T.reindex(columns=chosen).fillna("—"))
+        render_table(pd.DataFrame(settings).T.reindex(columns=chosen).fillna("—"), index_label="Setting")
     if st.button("Clear saved runs"):
         ss.saved_runs = []
         st.rerun()
@@ -1034,7 +1156,7 @@ def page_sweep():
     if bad:
         st.warning(f"Cooling channels do not fit around the throat at {param} = {', '.join(f'{v:g}' for v in bad)}.")
     df = export.rows_frame(rows)
-    st.dataframe(df, hide_index=True)
+    render_table(df)
     st.download_button("Download sweep (CSV)", export.to_csv(df), file_name="sweep.csv", mime="text/csv",
                        key="sw_dl")
     st.caption("Report ideas: O/F sweep (LOX valve) for peak Isp vs peak flame temperature · channel count or "
@@ -1205,7 +1327,7 @@ def page_investigations():
                                          key=f"inv_json_{name[0]}")
                 for tname, df in tables.items():
                     st.caption(tname)
-                    st.dataframe(df, hide_index=True)
+                    render_table(df)
                 st.caption("Tip: the camera icon on each chart (top right, on hover) saves it as a PNG for a report.")
     if answers and st.button("↺ Reset all quiz answers", key="quiz_reset"):
         ss.quiz = {}
@@ -1215,25 +1337,19 @@ def page_investigations():
 
 
 # ---------------------------------------------------------------- Validation & Benchmarks
-def _bench_table(rows):
-    df = pd.DataFrame(rows)
-    df["Pass"] = df["Pass"].map(lambda v: "✅" if v else "❌")
-    return df
-
-
 def page_validation():
     st.header("Validation & Benchmarks")
     st.caption("Section 6 of the project brief: thermodynamic relationships, mass and energy conservation and "
                "solver-setting stability, with quantitative evidence.")
 
     st.markdown("#### 1 · Gas dynamics vs published γ = 1.4 tables")
-    st.dataframe(_bench_table(validation.gas_dynamics_benchmarks()), hide_index=True)
+    render_table(validation.gas_dynamics_benchmarks())
     st.markdown("#### 2 · Combustion table vs NASA CEA")
-    st.dataframe(_bench_table(validation.combustion_benchmarks()), hide_index=True)
+    render_table(validation.combustion_benchmarks())
     st.caption("The model's c* is frozen-γ (calorically perfect gas), which is why it sits a few % under CEA's "
                "equilibrium value.")
     st.markdown("#### 3 · Standard atmosphere vs the 1976 tables")
-    st.dataframe(_bench_table(validation.atmosphere_benchmarks()), hide_index=True)
+    render_table(validation.atmosphere_benchmarks())
 
     st.markdown("#### 4 · Conservation across operating points")
     st.caption("Every mass/energy check from the labs, on 15 different engines: all three propellants with and "
@@ -1247,7 +1363,7 @@ def page_validation():
         n_ok = int(df["Pass"].sum())
         (st.success if n_ok == len(df) else st.error)(
             f"{n_ok} of {len(df)} checks pass · worst relative error {df['Relative error'].max():.1e}")
-        st.dataframe(df.assign(Pass=df["Pass"].map(lambda v: "✅" if v else "❌")), hide_index=True)
+        render_table(df, num_cols=("Relative error",))
         st.download_button("conservation_suite.csv", export.to_csv(df), file_name="conservation_suite.csv",
                            mime="text/csv", key="val_cons_dl")
 
@@ -1268,7 +1384,7 @@ def page_validation():
     for label, k in (("Full Engine", "val_full_rows"), ("Basic Lab", "val_basic_rows")):
         if ss.get(k):
             st.caption(label)
-            st.dataframe(_bench_table(ss[k]), hide_index=True)
+            render_table(ss[k])
 
 
 ASSUMPTIONS = [
@@ -1509,15 +1625,28 @@ def _part_metrics(name, res, k):
             ("p_e / p_a", f"{res.pe[k]/max(res.pa[k], 1.0):.2f}")]
 
 
-def _pick_part():
-    """Clicking a part in the section view selects it (callback runs before the page is redrawn)."""
-    sel = ss.get("exp_section") or {}
+def _pick_part(chart_key):
+    """
+    Clicking a part in the section view selects it (the callback runs before the page is redrawn).
+    The chart then gets a new key, so it is redrawn with no leftover selection: nothing stays faded and
+    clicking the same part again always works.
+    """
+    sel = ss.get(chart_key) or {}
     for pt in (sel.get("selection") or {}).get("points", []):
         cd = pt.get("customdata")
         cd = cd[0] if isinstance(cd, (list, tuple)) else cd
         if cd in PARTS:
-            ss.exp_part = cd
+            ss.exp_part = ss.exp_current = cd
             break
+    ss.exp_nonce = ss.get("exp_nonce", 0) + 1
+
+
+def _keep_part():
+    """The part buttons cannot be emptied: re-clicking the active one keeps it selected."""
+    if ss.get("exp_part") is None:
+        ss.exp_part = ss.get("exp_current", list(PARTS)[0])
+    else:
+        ss.exp_current = ss.exp_part
 
 
 def page_explorer():
@@ -1525,7 +1654,8 @@ def page_explorer():
     st.caption("Look at the engine one part at a time: what it does, the equations the simulator solves for it, "
                "and what it is doing right now.")
     names = list(PARTS)
-    part = st.segmented_control("Component", names, default=names[0], key="exp_part",
+    ss.setdefault("exp_current", names[0])
+    part = st.segmented_control("Component", names, default=names[0], key="exp_part", on_change=_keep_part,
                                 label_visibility="collapsed") or names[0]
     res = ss.get("last_full")
     note = "your latest Full Engine Lab run"
@@ -1536,8 +1666,10 @@ def page_explorer():
         note += ", with a gas-generator turbopump added so there is a turbine to show"
     k = res.steady_index()
     info = PARTS[part]
-    st.plotly_chart(xview.section_view(res, k, part), theme=None, key="exp_section", on_select=_pick_part,
-                    selection_mode="points", config={"displayModeBar": False})
+    chart_key = f"exp_section_{ss.get('exp_nonce', 0)}"
+    st.plotly_chart(xview.section_view(res, k, part), theme=None, key=chart_key,
+                    on_select=partial(_pick_part, chart_key), selection_mode="points",
+                    config={"displayModeBar": False})
     st.caption("A cut through the middle of the engine, laid out like the 3-D model. Gas is coloured by Mach number; "
                "copper = liner, blue = coolant channels, grey = closeout; ①–④ are the stations. "
                "Click any part (or use the buttons above) to explore it.")

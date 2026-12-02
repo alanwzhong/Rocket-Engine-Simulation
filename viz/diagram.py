@@ -34,10 +34,10 @@ def schematic(blocks, links, height=None):
                       line=dict(dash="dash" if transient else "solid", width=5 if hl else 2,
                                 color="#f59e0b" if hl else ("#c0552b" if transient else "#2a5db0")))
         ink = "#0f172a" if not b.get("dim") else "#64748b"      # blocks are pale, so their text is always dark
-        fig.add_annotation(x=x0 + W / 2, y=y0 + 0.70, text=f"<b>{b['name']}</b>", showarrow=False,
-                           font=dict(size=12, color=ink))
-        fig.add_annotation(x=x0 + W / 2, y=y0 + 0.30, text=b.get("text", ""), showarrow=False,
+        fig.add_annotation(x=x0 + W / 2, y=y0 + 0.68, text=f"<b>{b['name']}</b>", showarrow=False,
                            font=dict(size=10.5, color=ink))
+        fig.add_annotation(x=x0 + W / 2, y=y0 + 0.25, text=b.get("text", ""), showarrow=False,
+                           font=dict(size=9.5, color=ink))
     for a, b in links:
         (xa, ya), (xb, yb) = pos[a], pos[b]
         if abs(ya - yb) < 1e-9:      # same row: straight arrow
@@ -49,7 +49,8 @@ def schematic(blocks, links, height=None):
                                showarrow=True, arrowhead=3, arrowwidth=2, arrowcolor="#94a3b8", text="")
     cols = max(b["col"] for b in blocks) + 1
     rows = max(b["row"] for b in blocks) + 1
-    fig.add_annotation(x=(cols * DX) / 2, y=-(rows - 1) * DY - 0.32, showarrow=False, font=dict(size=10.5, color="gray"),
+    fig.add_annotation(x=(cols * DX) / 2, y=-(rows - 1) * DY - 0.32, showarrow=False,
+                       font=dict(size=10.5, color="#94a3b8"),
                        text="dashed orange = transient control volume · solid blue = steady-flow (SSSF) device")
     fig.update_layout(height=height or (120 + 95 * rows), hovermode=False,
                       xaxis=dict(visible=False, range=[-0.2, cols * DX]),
@@ -82,7 +83,7 @@ def full_schematic(res, k, highlight=None):
     blocks = [
         dict(id="ft", name="Fuel tank", col=0, row=0, kind="transient", text=f"m={res.m_ft[k]:.1f} kg"),
         dict(id="fp", name="Fuel pump", col=1, row=0, kind="sssf", text=f"→ {cfg.p_fuel_supply/1e5:.0f} bar"),
-        dict(id="fv", name="Fuel mixing valve", col=2, row=0, kind="sssf",
+        dict(id="fv", name="Fuel mixing<br>valve", col=2, row=0, kind="sssf",
              text=f"{100*s*cfg.fuel_valve:.0f}% open<br>ṁ={res.mdot_f[k]:.2f} kg/s", on=s * cfg.fuel_valve > 0.02),
         dict(id="cj", name="Cooling jacket" if regen else "(no jacket)", col=3, row=0, kind="sssf",
              text=(f"Q={res.Q_regen[k]/1e3:.0f} kW<br>Δp={res.dp_jacket[k]/1e5:.1f} bar" if regen else "bypassed")),
@@ -95,7 +96,7 @@ def full_schematic(res, k, highlight=None):
              text=f"F={res.thrust[k]/1e3:.2f} kN<br>Me={res.Me[k]:.2f}"),
         dict(id="ot", name="LOX tank", col=0, row=1, kind="transient", text=f"m={res.m_ot[k]:.1f} kg"),
         dict(id="op", name="LOX pump", col=1, row=1, kind="sssf", text=f"→ {cfg.p_ox_supply/1e5:.0f} bar"),
-        dict(id="ov", name="LOX mixing valve", col=2, row=1, kind="sssf",
+        dict(id="ov", name="LOX mixing<br>valve", col=2, row=1, kind="sssf",
              text=f"{100*s*cfg.ox_valve:.0f}% open<br>ṁ={res.mdot_ox[k]:.2f} kg/s", on=s * cfg.ox_valve > 0.02),
     ]
     links = [("ft", "fp"), ("fp", "fv"), ("fv", "cj"), ("cj", "inj"), ("inj", "ch"), ("ch", "noz"),

@@ -112,8 +112,6 @@ def section_view(res, k, selected, height=470):
             lvl = y0 - th / 2 + max(float(frac), 0.02) * th
             _poly(fig, [x_tank, x_tank + tw, x_tank + tw, x_tank], [y0 - th / 2, y0 - th / 2, lvl, lvl], col, col, o,
                   "liquid")
-            fig.add_annotation(x=x_tank + tw / 2, y=y0 + th / 2, text=f"{name} tank", showarrow=False, yshift=10,
-                               font=dict(size=12), opacity=max(o, 0.6))
         # pipes
         pipe = lambda xs, ys, col: fig.add_trace(go.Scatter(x=xs, y=ys, mode="lines", hoverinfo="skip",
                                                             line=dict(color=col, width=4), showlegend=False,
@@ -123,7 +121,7 @@ def section_view(res, k, selected, height=470):
             x_m = x_exit
             pipe([x_tank + tw, x_valve, x_valve + 0.4 * rc, x_m, x_m], [yF, yF, r_out.max() + 0.5 * rc,
                                                                         r_out.max() + 0.5 * rc, r_out[-1]], FUEL)
-            fig.add_annotation(x=0.5 * (x_conv + x_exit), y=r_out.max() + 0.5 * rc, text="cold fuel to the jacket",
+            fig.add_annotation(x=0.5 * (x_inj + x_conv), y=r_out.max() + 0.5 * rc, text="cold fuel → jacket inlet",
                                showarrow=False, yshift=12, font=dict(size=11), opacity=max(op("Cooling jacket"), 0.6))
         else:
             pipe([x_tank + tw, x_valve, x_inj - 0.55 * rc, x_inj - t_inj], [yF, yF, 0.35 * rc, 0.35 * rc], FUEL)
@@ -138,61 +136,119 @@ def section_view(res, k, selected, height=470):
             _poly(fig, vx, vy, "#22c55e", "#15803d", op("Valves & injector"), "valve")
         ot = op("Turbopump")
         fig.add_trace(go.Scatter(x=[x_pump, x_pump], y=[yO + 0.3 * rc, yF - 0.3 * rc], mode="lines", hoverinfo="skip",
-                                 line=dict(color="#64748b", width=3, dash="dot"), opacity=ot, showlegend=False))
+                                 line=dict(color="#94a3b8", width=3, dash="dot"), opacity=ot, showlegend=False))
         _poly(fig, [x_pump - 0.32 * rc, x_pump + 0.32 * rc, x_pump + 0.22 * rc, x_pump - 0.22 * rc],
               [-0.35 * rc, -0.2 * rc, 0.2 * rc, 0.35 * rc], "#a855f7", "#6b21a8", ot, "turbine")
-        fig.add_annotation(x=x_pump, y=0, text="turbine" if c.turbopump.active else "turbine (off)", showarrow=False,
-                           xshift=-46, font=dict(size=11), opacity=max(ot, 0.6))
-        for y0, lab in ((yF, "pump"), (yO, "pump")):
-            fig.add_annotation(x=x_pump, y=y0, text=lab, showarrow=False, yshift=-24 if y0 > 0 else 24,
-                               font=dict(size=11), opacity=max(op("Pumps"), 0.6))
-            fig.add_annotation(x=x_valve, y=y0, text="valve", showarrow=False, yshift=-24 if y0 > 0 else 24,
-                               font=dict(size=11), opacity=max(op("Valves & injector"), 0.6))
     else:
         fig.add_trace(go.Scatter(x=[x_inj - 2 * rc, x_inj - t_inj], y=[0, 0], mode="lines", hoverinfo="skip",
                                  line=dict(color=FUEL, width=4), showlegend=False))
 
-    # ---- numbered stations
+    # ---- numbered stations (kept at full opacity when the chart's selection changes)
     y_st = r_out.max() + 0.25 * rc
     st_x = [x_inj, 0.5 * (x_inj + x_conv), 0.0, x_exit]
-    for i, xs_ in enumerate(st_x, 1):
+    for xs_ in st_x:
         fig.add_trace(go.Scatter(x=[xs_, xs_], y=[y_st, np.interp(xs_, x, r_out)], mode="lines", hoverinfo="skip",
                                  line=dict(color="#94a3b8", width=1, dash="dot"), showlegend=False))
+    keep = dict(marker=dict(opacity=1.0), textfont=dict(color=INK))
     fig.add_trace(go.Scatter(x=st_x, y=[y_st] * 4, mode="markers+text", text=["1", "2", "3", "4"],
                              textfont=dict(color=INK, size=12), marker=dict(size=20, color="#f8fafc",
                                                                             line=dict(color=INK, width=1.5)),
+                             selected=keep, unselected=keep,
                              hovertext=["① injector face", "② combustion chamber", "③ throat (Mach 1)",
                                         "④ nozzle exit"], hoverinfo="text", showlegend=False))
 
-    # ---- part labels and click targets
-    targets = {"Combustion chamber": (0.5 * (x_inj + x_conv), 0.0), "Nozzle": (0.55 * x_exit, 0.0),
-               "Valves & injector": (x_inj - t_inj / 2, 0.0), "Exhaust & atmosphere": (x_exit + 0.45 * Lp, 0.0),
-               "Cooling jacket": (0.5 * (x_conv + x_exit), -(np.interp(0.5 * (x_conv + x_exit), x, r) + liner + chan / 2))}
+    # ---- component boundaries: dashed = transient control volume, solid = steady-flow device,
+    #      dotted = boundary condition. The selected component is drawn bold in amber.
+    rmax = float(r_out.max())
+    pad = 0.12 * rc
+    boxes = [("Combustion chamber", "combustion chamber", x_inj, x_conv, -rmax - pad, rmax + pad, "transient", "below"),
+             ("Nozzle", "nozzle", x_conv, x_exit, -rmax - pad, rmax + pad, "sssf", "below"),
+             ("Valves & injector", "injector", x_inj - t_inj - 0.5 * pad, x_inj, -rmax - pad, rmax + pad, "sssf",
+              "left_high"),
+             ("Exhaust & atmosphere", "exhaust & atmosphere", x_exit, x_exit + Lp,
+              -float(rp.max()) - pad, float(rp.max()) + pad, "bc", "below")]
     if full:
-        targets.update({"Propellant tanks": (x_tank + tw / 2, yF), "Pumps": (x_pump, yO), "Turbopump": (x_pump, 0.0)})
-    names = [n for n in PARTS if n in targets]
-    if not regen:
-        names = [n for n in names if n != "Cooling jacket"]
-    lab_pos = {"Combustion chamber": (0.5 * (x_inj + x_conv), -rc), "Nozzle": (0.55 * x_exit, -np.interp(0.55 * x_exit, x, r_out)),
-               "Exhaust & atmosphere": (x_exit + 0.5 * Lp, -re * 1.4)}
-    for n, (lx, ly) in lab_pos.items():
-        fig.add_annotation(x=lx, y=ly, text=("<b>" + n + "</b>") if n == selected else n, showarrow=False, yshift=-16,
-                           font=dict(size=12), opacity=max(op(n), 0.6))
-    fig.add_trace(go.Scatter(x=[targets[n][0] for n in names], y=[targets[n][1] for n in names], mode="markers",
-                             marker=dict(size=34, color="rgba(255,255,255,0.01)"), customdata=names,
-                             hovertemplate="<b>%{customdata}</b><br>click to explore<extra></extra>",
-                             showlegend=False, name="parts"))
-    if selected in targets:
-        sx, sy = targets[selected]
-        fig.add_trace(go.Scatter(x=[sx], y=[sy], mode="markers", hoverinfo="skip", showlegend=False,
-                                 marker=dict(size=40, color="rgba(0,0,0,0)", line=dict(color=ORANGE, width=3))))
+        for y0, side, tank_name in ((yF, "fuel", c.propellant.fuel.name.lower()), (yO, "LOX", "liquid oxygen")):
+            boxes += [("Propellant tanks", f"{tank_name} tank", x_tank - pad, x_tank + tw + pad, y0 - th / 2 - pad,
+                       y0 + th / 2 + pad, "transient", "above" if y0 > 0 else "below"),
+                      ("Pumps", f"{side} pump", x_pump - 0.45 * rc, x_pump + 0.45 * rc, y0 - 0.45 * rc,
+                       y0 + 0.45 * rc, "sssf", "above" if y0 > 0 else "below"),
+                      ("Valves & injector", f"{side} valve", x_valve - 0.4 * rc, x_valve + 0.4 * rc, y0 - 0.4 * rc,
+                       y0 + 0.4 * rc, "sssf", "above" if y0 > 0 else "below")]
+        boxes.append(("Turbopump", "turbine" if c.turbopump.active else "turbine (off)", x_pump - 0.5 * rc,
+                      x_pump + 0.5 * rc, -0.5 * rc, 0.5 * rc, "sssf", "left"))
+    style = {"transient": ("#ea580c", "dash"), "sssf": ("#2563eb", "solid"), "bc": ("#64748b", "dot")}
+    for part, label, bx0, bx1, by0, by1, kind, where in boxes:
+        col, dash = style[kind]
+        on = part == selected
+        fig.add_shape(type="rect", x0=bx0, x1=bx1, y0=by0, y1=by1, layer="above",
+                      line=dict(color=ORANGE if on else col, width=3.5 if on else 1.3, dash=dash),
+                      opacity=1.0 if on or selected is None else 0.55)
+        lx, ly, xa, ya = {"below": ((bx0 + bx1) / 2, by0, "center", "top"),
+                          "above": ((bx0 + bx1) / 2, by1, "center", "bottom"),
+                          "left": (bx0, (by0 + by1) / 2, "right", "middle"),
+                          "left_high": (bx0, 0.55 * by1, "right", "middle")}[where]
+        fig.add_annotation(x=lx, y=ly, text=f"<b>{label}</b>" if on else label, showarrow=False, xanchor=xa,
+                           yanchor=ya, font=dict(size=12 if on else 11, color=ORANGE if on else col),
+                           opacity=1.0 if on or selected is None else 0.75)
+    if regen:                                                   # the jacket: outline of the coolant band itself
+        on = selected == "Cooling jacket"
+        for sgn in (1, -1):
+            fig.add_trace(go.Scatter(x=np.r_[x, x[::-1], x[0]], y=sgn * np.r_[r + liner, (r + liner + chan)[::-1],
+                                                                            r[0] + liner],
+                                     mode="lines", hoverinfo="skip", showlegend=False,
+                                     line=dict(color=ORANGE if on else "#2563eb", width=3 if on else 1)))
+        fig.add_annotation(x=0.5 * (x_conv + x_exit), y=rmax + pad, text="<b>cooling jacket</b>" if on else
+                           "cooling jacket (blue band)", showarrow=False, yanchor="bottom", xanchor="center",
+                           font=dict(size=12 if on else 11, color=ORANGE if on else "#2563eb"), yshift=14)
 
-    # ---- frame
+    # ---- click targets: an invisible grid of points covering each part, so a click anywhere on it selects it
     x_lo = (x_tank - 0.3 * rc) if full else x_inj - 2.4 * rc
     x_hi = x_exit + Lp * 1.02
-    y_hi = (yF + th / 2 + 0.5 * rc) if full else r_out.max() + 0.9 * rc
+    step = (x_hi - x_lo) / 110.0                                # ~12 px apart on a ~1300 px wide chart
+    cx, cy, cn = [], [], []
+
+    def cover(part, xa_, xb_, half_height, y_mid=0.0, inner=None):
+        """Grid points for `part` over [xa_, xb_]; half_height(x) bounds |y - y_mid|; inner(x) excludes |y| < it."""
+        for xv in np.arange(xa_, xb_ + 1e-9, step):
+            hh = float(half_height(xv))
+            for yv in np.arange(-hh, hh + 1e-9, step):
+                if inner is not None and abs(yv + y_mid) < inner(xv):
+                    continue
+                cx.append(float(xv)); cy.append(float(yv + y_mid)); cn.append(part)
+
+    inner_r = lambda xv: float(np.interp(xv, x, r)) + liner
+    cover("Combustion chamber", x_inj, x_conv, lambda xv: inner_r(xv))
+    cover("Nozzle", x_conv, x_exit, lambda xv: inner_r(xv))
+    cover("Valves & injector", x_inj - t_inj, x_inj, lambda xv: rmax)
+    cover("Exhaust & atmosphere", x_exit + step, x_exit + Lp,
+          lambda xv: float(np.interp((xv - x_exit) / Lp, s, rp)))
+    if regen:                                                   # one row per band, drawn last so it wins
+        for sgn in (1, -1):
+            for xv in np.arange(x_inj, x_exit + 1e-9, step / 2):
+                cx.append(float(xv)); cy.append(sgn * (float(np.interp(xv, x, r)) + liner + chan / 2))
+                cn.append("Cooling jacket")
+    if full:
+        for y0 in (yF, yO):
+            cover("Propellant tanks", x_tank, x_tank + tw, lambda xv: th / 2, y0)
+            cover("Pumps", x_pump - 0.4 * rc, x_pump + 0.4 * rc, lambda xv: 0.4 * rc, y0)
+            cover("Valves & injector", x_valve - 0.35 * rc, x_valve + 0.35 * rc, lambda xv: 0.35 * rc, y0)
+        cover("Turbopump", x_pump - 0.45 * rc, x_pump + 0.45 * rc, lambda xv: 0.45 * rc)
+    hidden = dict(marker=dict(opacity=0.0))
+    fig.add_trace(go.Scatter(x=cx, y=cy, mode="markers", customdata=cn, name="parts", showlegend=False,
+                             marker=dict(size=14, color="#ffffff", opacity=0.0), selected=hidden, unselected=hidden,
+                             hovertemplate="<b>%{customdata}</b><br>click to explore<extra></extra>"))
+
+    # ---- frame
+    y_hi = (yF + th / 2 + 0.75 * rc) if full else rmax + 0.9 * rc
+    fig.add_annotation(x=1.0, y=1.0, xref="paper", yref="paper", xanchor="right", yanchor="top", showarrow=False,
+                       text="<span style='color:#ea580c'>- - dashed</span> = transient control volume · "
+                            "<span style='color:#2563eb'>— solid</span> = steady-flow device · "
+                            "<span style='color:#64748b'>··· dotted</span> = boundary condition",
+                       font=dict(size=11))
     fig.update_layout(height=height, margin=dict(l=10, r=10, t=40, b=10), hovermode="closest", dragmode=False,
-                      title=dict(text="Section through the engine · click a part to explore it", font=dict(size=15)),
+                      title=dict(text="Section through the engine · click any part to explore it",
+                                 font=dict(size=15)),
                       xaxis=dict(visible=False, range=[x_lo, x_hi], fixedrange=True),
                       yaxis=dict(visible=False, range=[-y_hi, y_hi], scaleanchor="x", scaleratio=1, fixedrange=True),
                       clickmode="event+select")
@@ -215,7 +271,7 @@ def _box(fig, x0, y0, x1, y1, fill, line, dash="solid", width=2):
     fig.add_shape(type="rect", x0=x0, y0=y0, x1=x1, y1=y1, fillcolor=fill, line=dict(color=line, dash=dash, width=width))
 
 
-def _arrow(fig, x0, y0, x1, y1, text="", color="#64748b", xshift=0, yshift=0, size=12, pos="above"):
+def _arrow(fig, x0, y0, x1, y1, text="", color="#94a3b8", xshift=0, yshift=0, size=12, pos="above"):
     fig.add_annotation(x=x1, y=y1, ax=x0, ay=y0, axref="x", ayref="y", xref="x", yref="y", showarrow=True,
                        arrowhead=3, arrowwidth=2.5, arrowcolor=color, text="")
     if text:
@@ -228,7 +284,7 @@ def _text(fig, x, y, text, size=12, color=None, **kw):
 
 
 def _cv_label(fig, x, y, kind):
-    col = "#c2410c" if kind == "transient" else "#1d4ed8"
+    col = "#ea580c" if kind == "transient" else "#3b82f6"
     _text(fig, x, y, "transient control volume (dashed)" if kind == "transient" else "steady-flow device (solid)",
           size=11, color=col)
 
@@ -253,7 +309,7 @@ def diagram_pumps(res, k):
                   xr=(0, 10), yr=(0, 5))
     W = pump_power(res.mdot_f[k], 3e5, c.p_fuel_supply, c.propellant.fuel.rho, c.pump_efficiency)
     fig.add_shape(type="circle", x0=4, y0=1.6, x1=6, y1=3.6, fillcolor="rgba(100,116,139,0.25)",
-                  line=dict(color="#1d4ed8", width=2.5))
+                  line=dict(color="#3b82f6", width=2.5))
     _text(fig, 5, 2.6, "<b>pump</b>")
     _arrow(fig, 1.0, 2.6, 4.0, 2.6, f"in: 3 bar · {res.mdot_f[k]:.2f} kg/s", FUEL)
     _arrow(fig, 6.0, 2.6, 9.2, 2.6, f"out: {c.p_fuel_supply/1e5:.0f} bar · {res.mdot_f[k]:.2f} kg/s", FUEL)
@@ -282,11 +338,12 @@ def diagram_valves(res, k):
     steps_o.append(("after jacket", steps_o[-1][1]))
     steps_o.append(("chamber", res.p_c[k]))
     fig = go.Figure()
-    for steps, col, nm, tp in ((steps_f, FUEL, "fuel line", "top left"), (steps_o, LOX, "LOX line", "bottom right")):
-        fig.add_trace(go.Scatter(x=list(range(4)), y=[v / 1e5 for _, v in steps], mode="lines+markers+text",
-                                 line=dict(color=col, width=4, shape="hv"), marker=dict(size=9), name=nm,
-                                 text=[f"{v/1e5:.0f} bar" for _, v in steps], textposition=tp,
-                                 textfont=dict(color=col, size=12)))
+    for steps, col, nm, tp in ((steps_f, FUEL, "Fuel line", "top left"), (steps_o, LOX, "LOX line", "bottom right")):
+        fig.add_trace(go.Scatter(
+            x=list(range(4)), y=[v / 1e5 for _, v in steps], mode="lines+markers+text",
+            line=dict(color=col, width=4, shape="hv"), marker=dict(size=9), name=nm,
+            text=[f"{v/1e5:.0f} bar" for _, v in steps], textposition=tp,
+            textfont=dict(color=col, size=12), hovertemplate=f"%{{y:.1f}} bar<extra>{nm}</extra>"))
     for xi, lab in ((0.5, "mixing valve Δp"), (1.5, "cooling jacket Δp<br>(fuel only)"), (2.5, "injector Δp")):
         fig.add_vrect(x0=xi - 0.5, x1=xi + 0.5, fillcolor="#94a3b8", opacity=0.07, line_width=0)
         fig.add_annotation(x=xi + 0.5, y=1.0, yref="paper", text=lab, showarrow=False, yanchor="bottom",
@@ -295,10 +352,9 @@ def diagram_valves(res, k):
     fig.update_yaxes(range=[min(p_all) - 0.18 * (max(p_all) - min(p_all)) - 2,
                             max(p_all) + 0.18 * (max(p_all) - min(p_all)) + 2])
     fig.update_layout(title="Pressure staircase: every element takes a bite out of the pump pressure",
-                      height=340, margin=dict(t=90), hovermode="x unified", xaxis=dict(tickvals=[0, 1, 2, 3],
-                                                                                       range=[-0.5, 3.5],
-                                                                    ticktext=["pump exit", "after valve",
-                                                                              "after jacket", "in chamber"]),
+                      height=360, margin=dict(t=90), hovermode="x unified",
+                      xaxis=dict(title="Position along feed line", tickvals=[0, 1, 2, 3], range=[-0.5, 3.5],
+                                 ticktext=["pump exit", "after valve", "after jacket", "in chamber"]),
                       yaxis_title="Pressure (bar)")
     return fig
 
@@ -319,7 +375,7 @@ def diagram_jacket(res, k):
         zx = np.linspace(xs[j] + 0.35, xs[j + 1] - 0.35, 13)
         zy = 2.6 + np.array([0, 0.35, -0.35] * 4 + [0])[:13]
         fig.add_trace(go.Scatter(x=np.r_[xs[j], zx, xs[j + 1]], y=np.r_[2.6, zy, 2.6], mode="lines",
-                                 line=dict(color="#64748b", width=2.5), hoverinfo="skip", showlegend=False))
+                                 line=dict(color="#94a3b8", width=2.5), hoverinfo="skip", showlegend=False))
         _text(fig, (xs[j] + xs[j + 1]) / 2, 1.6, res_lab[j], size=11)
     for xx, tt, nm, col in zip(xs, T, names, cols):
         fig.add_shape(type="circle", x0=xx - 0.32, y0=2.28, x1=xx + 0.32, y1=2.92, fillcolor=col,
@@ -370,7 +426,7 @@ def diagram_nozzle(res, k):
     fig.add_annotation(x=xb, y=0, text=f"exit: M = {res.Me[k]:.2f}<br>p_e = {res.pe[k]/1e5:.2f} bar<br>"
                                        f"p_a = {res.pa[k]/1e5:.2f} bar", showarrow=False, xanchor="left", xshift=8,
                        font=dict(size=12))
-    _arrow(fig, xa * 0.9, 0, xb * 0.85, 0, "", "#64748b")
+    _arrow(fig, xa * 0.9, 0, xb * 0.85, 0, "", "#94a3b8")
     fig.update_layout(title="Why a converging–diverging nozzle accelerates gas past Mach 1", height=320,
                       hovermode=False, xaxis=dict(visible=False, range=[xa - 0.75 * (xb - xa), xb * 1.6]),
                       yaxis=dict(visible=False, range=[-r.max() * 1.8, r.max() * 1.8], scaleanchor="x"),
@@ -383,8 +439,8 @@ def diagram_turbopump(res, k):
     c = res.config
     tp = c.turbopump
     fig = _canvas("One shaft: the turbine's power must cover both pumps", xr=(0, 10), yr=(0, 5))
-    fig.add_shape(type="line", x0=1.2, y0=2.5, x1=9.0, y1=2.5, line=dict(color="#64748b", width=6))
-    _box(fig, 0.8, 1.6, 2.6, 3.4, "rgba(168,85,247,0.20)", "#6b21a8")
+    fig.add_shape(type="line", x0=1.2, y0=2.5, x1=9.0, y1=2.5, line=dict(color="#94a3b8", width=6))
+    _box(fig, 0.8, 1.6, 2.6, 3.4, "rgba(168,85,247,0.20)", "#a855f7")
     _text(fig, 1.7, 2.5, "<b>turbine</b>")
     for xx, nm, col in ((5.0, "fuel pump", FUEL), (7.8, "LOX pump", LOX)):
         fig.add_shape(type="circle", x0=xx - 0.8, y0=1.7, x1=xx + 0.8, y1=3.3, fillcolor="rgba(100,116,139,0.2)",

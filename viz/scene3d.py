@@ -119,7 +119,7 @@ def _plume_xyz(x_exit, re, thrust_frac, pe, pa, supersonic, flowing, ns=18, nphi
     return X, Y, Z, np.outer(s, np.ones_like(ph))
 
 
-def build_scene(res, n_frames=N_FRAMES, height=840):
+def build_scene(res, n_frames=N_FRAMES, height=900):
     """Animated 3-D figure for a basic SimResult or a FullEngineResult."""
     cfg = res.config
     full = getattr(res, "kind", "basic") == "full"
@@ -492,14 +492,20 @@ def build_scene(res, n_frames=N_FRAMES, height=840):
     # ---------------- frames ----------------
     def readout(k):
         """Live numbers for frame k, shown as the slider's current value (cheap to update, unlike the title)."""
-        s = f"t = {res.t[k]:.3f} s  ·  p_c {res.p_c[k]/1e5:.1f} bar  ·  thrust {res.thrust[k]/1e3:.2f} kN"
+        sep = "   ·   "
+        regime = res.regime[k].split(" (")[0].upper()
+        parts = [f"<b>{regime}</b>", f"t {res.t[k]:.3f} s", f"chamber {res.p_c[k]/1e5:.1f} bar",
+                 f"thrust {res.thrust[k]/1e3:.2f} kN"]
         if getattr(cfg, "climb", None):
-            s += f"  ·  altitude {res.altitude[k]/1000:.1f} km (pa {res.pa[k]/1e5:.3f} bar)"
+            parts.append(f"altitude {res.altitude[k]/1000:.1f} km")
         if full:
-            of = f"{res.of_in[k]:.2f}" if np.isfinite(res.of_in[k]) else "— (one propellant only)"
-            s += (f"  ·  O/F {of}  ·  T_c {res.T_c[k]:.0f} K  ·  wall {res.T_wg_max[k]:.0f} K"
-                  f"  ·  fuel {res.T_fuel_inj[k]:.0f} K") if res.mdot_in[k] > 1e-9 else "  ·  valves closed"
-        return s + f"  ·  {res.regime[k]}"
+            if res.mdot_in[k] > 1e-9:
+                of = f"{res.of_in[k]:.2f}" if np.isfinite(res.of_in[k]) else "one propellant only"
+                parts += [f"O/F {of}", f"gas {res.T_c[k]:.0f} K", f"wall {res.T_wg_max[k]:.0f} K",
+                          f"fuel {res.T_fuel_inj[k]:.0f} K"]
+            else:
+                parts.append("valves closed")
+        return sep.join(parts)
 
     # ---------------- gauges (animated with the scene) ----------------
     gauges = _gauge_specs(res, full)
@@ -508,10 +514,11 @@ def build_scene(res, n_frames=N_FRAMES, height=840):
         w = 1.0 / len(gauges)
         traces.append(go.Indicator(
             mode="gauge+number", value=gs["value"](k_show), domain=dict(x=[n_g * w + 0.02, (n_g + 1) * w - 0.02],
-                                                                        y=[0.0, 0.17]),
-            title=dict(text=gs["title"], font=dict(size=13, color="#cbd5e1")),
-            number=dict(font=dict(size=24, color="#f8fafc"), valueformat=gs["fmt"]),
-            gauge=dict(axis=dict(range=[0, gs["max"]], tickfont=dict(size=10, color="#94a3b8"), nticks=4),
+                                                                        y=[0.0, 0.21]),
+            title=dict(text=gs["title"], font=dict(size=15, color="#e2e8f0")),
+            number=dict(font=dict(size=34, color="#f8fafc"), valueformat=gs["fmt"]),
+            gauge=dict(axis=dict(range=[0, gs["max"]], tickfont=dict(size=13, color="#cbd5e1"), nticks=4,
+                                 tickcolor="#64748b", tickwidth=1),
                        bar=dict(color=gs["color"], thickness=0.3), bgcolor="#1e293b", borderwidth=0,
                        threshold=dict(line=dict(color="#ef4444", width=3), thickness=0.8, value=gs["limit"])
                        if gs.get("limit") else None)))
@@ -557,14 +564,14 @@ def build_scene(res, n_frames=N_FRAMES, height=840):
     fig = go.Figure(data=traces, frames=frames)
     play = dict(frame=dict(duration=FRAME_MS, redraw=True), mode="immediate", transition=dict(duration=0))
     fig.update_layout(
-        height=height, margin=dict(l=0, r=0, t=40, b=120), paper_bgcolor=bg, hovermode="closest",
+        height=height, margin=dict(l=0, r=0, t=40, b=140), paper_bgcolor=bg, hovermode="closest",
         font=dict(color="#e2e8f0"),
         title=dict(text=("Full engine" if full else "Chamber + nozzle")
                    + " · side cutaway (drag to rotate · scroll to zoom · hover the numbered stations and blue dots)",
                    font=dict(size=14, color="#e2e8f0"), x=0.01),
         uirevision="keep", showlegend=False,
         hoverlabel=dict(bgcolor="#0f172a", bordercolor="#38bdf8", font=dict(size=13, color="#f8fafc"), align="left"),
-        scene=dict(domain=dict(x=[0.0, 0.94], y=[0.22, 1.0]), bgcolor=bg,
+        scene=dict(domain=dict(x=[0.0, 0.94], y=[0.26, 1.0]), bgcolor=bg,
                    xaxis=dict(range=[-z_max, -z_min], **axis), yaxis=dict(range=[-half, half], **axis),
                    zaxis=dict(range=[-half, half], **axis), aspectmode="manual",
                    aspectratio=dict(x=1.0, y=w / L, z=w / L),
@@ -572,20 +579,20 @@ def build_scene(res, n_frames=N_FRAMES, height=840):
                                center=dict(x=-0.02, y=0.0, z=0.02),
                                up=dict(x=0, y=0, z=1), projection=dict(type="perspective"))),
         updatemenus=[dict(type="buttons", direction="left", showactive=False, x=0.0, y=0.0, xanchor="left",
-                          yanchor="top", pad=dict(l=10, t=70), font=dict(size=13, color="#0f172a"),
-                          bgcolor="#e2e8f0", bordercolor="#64748b", buttons=[
-                              dict(label="▶  Play from start", method="animate",
+                          yanchor="top", pad=dict(l=14, t=78, r=6), font=dict(size=15, color="#f1f5f9"),
+                          bgcolor="#1e293b", bordercolor="#38bdf8", borderwidth=1.5, buttons=[
+                              dict(label="  ▶   Play from start  ", method="animate",
                                    args=[None, dict(play, fromcurrent=False)]),
-                              dict(label="⏵  Resume", method="animate",
+                              dict(label="  ⏵   Resume  ", method="animate",
                                    args=[None, dict(play, fromcurrent=True)]),
-                              dict(label="⏸  Pause", method="animate",
+                              dict(label="  ⏸   Pause  ", method="animate",
                                    args=[[None], dict(frame=dict(duration=0, redraw=False), mode="immediate",
                                                       transition=dict(duration=0))])])],
-        sliders=[dict(active=idx.index(k_show), x=0.02, len=0.96, y=0.0, yanchor="top", pad=dict(t=22, b=0),
-                      currentvalue=dict(visible=True, prefix="", xanchor="left", offset=8,
-                                        font=dict(size=13, color="#e2e8f0")),
-                      ticklen=3, font=dict(size=1, color="rgba(0,0,0,0)"), bgcolor="#334155",
-                      bordercolor="#64748b", activebgcolor="#38bdf8",
+        sliders=[dict(active=idx.index(k_show), x=0.02, len=0.96, y=0.0, yanchor="top", pad=dict(t=26, b=0),
+                      currentvalue=dict(visible=True, prefix="", xanchor="left", offset=10,
+                                        font=dict(size=16, color="#f1f5f9")),
+                      ticklen=0, minorticklen=0, font=dict(size=1, color="rgba(0,0,0,0)"), bgcolor="#334155",
+                      bordercolor="#475569", borderwidth=1, activebgcolor="#38bdf8",
                       steps=[dict(label=readout(k), method="animate",
                                   args=[[str(k)], dict(mode="immediate", frame=dict(duration=0, redraw=True),
                                                        transition=dict(duration=0))]) for k in idx])])
