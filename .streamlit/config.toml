@@ -3,6 +3,10 @@
 # app.py). One calm accent colour for primary buttons, the selected nav item and segmented controls.
 base = "dark"
 primaryColor = "#0284c7"
+# every colour spelled out, so a host (e.g. Streamlit Community Cloud) or a newer Streamlit cannot substitute its own
+backgroundColor = "#0e1117"
+secondaryBackgroundColor = "#262730"
+textColor = "#fafafa"
 
 [global]
 # Free Play controls are restored through session state after navigation (see keep_lab_settings in app.py)

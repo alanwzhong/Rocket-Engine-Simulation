@@ -2,5 +2,6 @@ numpy>=1.24
 scipy>=1.10
 pandas>=2.0
 plotly>=5.20
-streamlit>=1.41  # button type="tertiary"; CI also tests this exact minimum
+streamlit>=1.41,<1.51  # 1.41: button type="tertiary" (CI tests this minimum). <1.51: the deployed app gets
+                       # the version the UI is built and tested on (newer releases restyle widgets and themes)
 pytest>=8.0

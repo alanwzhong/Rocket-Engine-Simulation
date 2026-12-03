@@ -57,9 +57,10 @@ Run the tests (physics, conservation and UI smoke tests):
 On Windows, use `.venv\Scripts\` in place of `.venv/bin/`. If you have activated the environment
 (`source .venv/bin/activate`), plain `streamlit run app.py` and `python -m pytest -q` work too.
 
-Works on Python 3.9 and newer with Streamlit 1.41 or newer (`requirements.txt` installs a recent version). GitHub
-Actions runs the tests on Python 3.9 and 3.12 for every push and pull request, plus one job pinned to the oldest
-supported Streamlit.
+Works on Python 3.9 and newer with Streamlit 1.41 to 1.50. `requirements.txt` caps Streamlit below 1.51 so a
+deployed copy (for example on Streamlit Community Cloud) runs the same version as a local install and looks the same:
+newer releases restyle the theme and widgets. GitHub Actions runs the tests on Python 3.9 and 3.12 for every push and
+pull request, plus one job pinned to the oldest supported Streamlit.
 
 ## Using it
 * **Navigation:** a left rail with line icons (Home · Mission Mode · Investigations · Achievements · Full Engine
