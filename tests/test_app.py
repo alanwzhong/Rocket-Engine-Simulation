@@ -404,7 +404,10 @@ def test_dark_by_default_and_top_bar_switches_to_a_readable_light_theme():
     at.button(key="top_theme").click().run()                            # top-right switch
     _ok(at)
     assert at.session_state["light"] is True and at.query_params["theme"] == ["light"]
-    assert any("--lt-bg" in m.value for m in at.markdown)                 # light stylesheet is on the page
+    css = next(m.value for m in at.markdown if "--lt-bg" in m.value)      # light stylesheet is on the page
+    assert "[data-testid='stPopoverBody'] button[kind='secondary']".replace("'", '"') in css
+    assert "[data-baseweb='popover'] > div, [data-baseweb='popover'] ul, [data-baseweb='menu']".replace("'", '"') in css
+    assert "border: none !important" in css
     light = _chart_layout(at)
     assert light["paper_bgcolor"] == "#ffffff" and light["font"]["color"] == "#1e293b"   # charts follow
     at.sidebar.button(key="nav_" + _slug("Validation & Benchmarks")).click().run()
@@ -420,3 +423,35 @@ def test_light_theme_is_restored_from_the_url():
     at.run()
     _ok(at)
     assert at.session_state["light"] is True
+
+
+def test_top_bar_uses_persistent_container_across_pages_and_themes():
+    at = AppTest.from_file(APP, default_timeout=300)
+    at.run()
+    ids = []
+    for nav_key in ("nav_main_menu", "nav_investigations_lab"):
+        at.sidebar.button(key=nav_key).click().run()
+        _ok(at)
+        assert not at.get("empty")
+        top_id = at.main.children[1].proto.id
+        assert "card_top_bar" in top_id
+        ids.append(top_id)
+        at.button(key="top_theme").click().run()
+        _ok(at)
+        assert not at.get("empty")
+        assert at.main.children[1].proto.id == top_id
+    assert ids[0] == ids[1]
+
+
+def test_theme_switch_reuses_3d_scene_geometry():
+    import viz.scene3d as scene3d
+
+    at = _open("Free Play · Basic Lab")
+    with patch("viz.scene3d.build_scene", wraps=scene3d.build_scene) as spy:
+        at.button(key="fp_go").click().run()
+        assert spy.call_count == 1
+        at.button(key="top_theme").click().run()
+        _ok(at)
+        at.button(key="top_theme").click().run()
+        _ok(at)
+        assert spy.call_count == 1

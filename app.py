@@ -88,6 +88,28 @@ if not getattr(DeltaGenerator.plotly_chart, "_page_bg", False):     # wrap once 
 st.plotly_chart = partial(DeltaGenerator.plotly_chart, st._main)   # st.plotly_chart is bound at import time
 
 
+# Streamlit's own theme picker (menu -> Settings) saves a choice in the browser that overrides this app's theme:
+# a saved "Light" made the app's dark mode render light, a saved "Dark" gave Streamlit's red-accent preset. This
+# script drops any saved preset (once, then reloads) and the stylesheet hides the picker, so the top-bar switch
+# is the only theme control.
+THEME_GUARD = """<script>
+(function () {
+  try {
+    const store = window.parent.localStorage;
+    let stale = false;
+    for (let n = store.length - 1; n >= 0; n--) {
+      const k = store.key(n);
+      if (!k || k.indexOf("stActiveTheme-") !== 0) continue;
+      let name = "";
+      try { name = JSON.parse(store.getItem(k)).name; } catch (e) {}
+      if (name !== "Custom Theme") { store.removeItem(k); stale = true; }
+    }
+    if (stale) window.parent.location.reload();
+  } catch (e) {}
+})();
+</script>"""
+
+
 def toggle_theme():
     ss.light = not ss.light
     st.query_params["theme"] = "light" if ss.light else "dark"
@@ -626,15 +648,18 @@ def live_preview(cfg):
 # Result displays
 # =====================================================================
 def scene(res, key):
-    """3-D animated view. Cached per result so widget interaction does not rebuild it."""
+    """3-D animated view. Cached per result so widget interaction or theme switches do not rebuild it."""
     cache = ss.setdefault("_scene_cache", {})
     light = bool(ss.get("light"))
-    if cache.get(key, (None, None))[0] is not res or cache[key][3] != light:
+    entry = cache.get(key)
+    if not isinstance(entry, dict) or entry.get("res") is not res:
         fig = scene3d.build_scene(res)
-        cache[key] = (res, scene3d.player_html(fig, light=light), int(fig.layout.height), light)
-    _, html, height, _ = cache[key]
+        entry = {"res": res, "fig": fig, "height": int(fig.layout.height), "html": {}}
+        cache[key] = entry
+    if light not in entry["html"]:
+        entry["html"][light] = scene3d.player_html(entry["fig"], light=light)
     # the player keeps Play / Resume / Pause outside the figure, so animation redraws never swallow a click
-    components.html(html, height=height + 6, scrolling=False)
+    components.html(entry["html"][light], height=entry["height"] + 6, scrolling=False)
     st.caption("▶ Play from start runs the whole burn (start-up and shutdown in slow motion); drag the slider to scrub. "
                "Hover the numbered stations ①–④ and the blue dots for live values: the cards and gauges follow the "
                "playback. Drag to rotate, scroll to zoom. Moving dots show where propellant and gas are flowing. "
@@ -2007,12 +2032,19 @@ LABEL = {page: label for _, items in NAV for page, label, _ in items}
 
 STYLE = """
 <style>
+/* soften dark/light background snaps and keep top_bar opaque while pages run */
+.stApp, [data-testid="stAppViewContainer"], [data-testid="stHeader"], section[data-testid="stSidebar"] {
+  transition: background-color 140ms ease; }
+.st-key-card_top_bar, .st-key-card_top_bar[data-stale="true"], .st-key-card_top_bar [data-stale="true"] {
+  opacity: 1 !important; transition: opacity 0s !important; }
 /* left rail: compact, left-aligned buttons with line icons */
 section[data-testid="stSidebar"] .stButton button { justify-content: flex-start; padding: 0.35rem 0.75rem;
   border-radius: 10px; font-size: 0.93rem; }
 section[data-testid="stSidebar"] .stButton { margin-bottom: -0.55rem; }
 section[data-testid="stSidebar"] [data-testid="stCaptionContainer"] { letter-spacing: .12em; font-size: .7rem;
   margin-top: .9rem; }
+/* the top-bar switch is the only theme control: hide Streamlit's own theme picker in menu -> Settings */
+[role="dialog"] [data-testid="stSelectbox"], [role="dialog"] [data-testid="edit-theme"] { display: none !important; }
 /* larger equations everywhere (Assumptions, Engine Explorer, results) */
 .katex-display > .katex { font-size: 1.5em; }
 .stMarkdown .katex { font-size: 1.12em; }
@@ -2064,7 +2096,7 @@ def top_bar(box):
     """Header strip on every page: last-run numbers + quick panels for saved runs, missions, quiz, achievements."""
     cleared = ss.get("cleared", {})
     got_badges = ss.get("achievements", {})
-    with box.container(border=True, key=card_key()):
+    with box:
         cols = st.columns([1.3, 0.85, 0.7, 0.85, 1.15, 1.3, 1.2, 1.25, 0.45], vertical_alignment="center")
         cols[8].button("", key="top_theme", on_click=toggle_theme,
                        icon=":material/light_mode:" if not ss.light else ":material/dark_mode:",
@@ -2180,23 +2212,33 @@ section[data-testid="stSidebar"], [data-testid="stSidebarContent"] { background:
   border-bottom: 1px solid var(--lt-line) !important; }
 [data-testid="stExpander"] details:not([open]) summary { border-bottom: none !important; border-radius: 11px; }
 [data-testid="stExpander"] summary:hover { background: var(--lt-sunken) !important; }
-/* buttons: shaded, outlined, clearly raised */
+/* buttons: shaded, outlined, clearly raised (include portaled popovers, which live outside .stApp) */
 .stApp button[kind="secondary"], .stApp [data-testid="stBaseButton-secondary"],
 .stApp [data-testid="stPopoverButton"], .stApp [data-testid="stBaseButton-secondaryFormSubmit"],
-[data-testid="stDownloadButton"] button {
+[data-testid="stDownloadButton"] button, [data-testid="stPopoverBody"] button[kind="secondary"],
+[data-testid="stPopoverBody"] [data-testid="stBaseButton-secondary"] {
   background: linear-gradient(#ffffff, #eef2f7) !important; color: var(--lt-ink) !important;
   border: 1.5px solid var(--lt-strong) !important; box-shadow: var(--lt-shadow) !important; }
 .stApp button[kind="secondary"]:hover, .stApp [data-testid="stBaseButton-secondary"]:hover,
-.stApp [data-testid="stPopoverButton"]:hover, [data-testid="stDownloadButton"] button:hover {
+.stApp [data-testid="stPopoverButton"]:hover, [data-testid="stDownloadButton"] button:hover,
+[data-testid="stPopoverBody"] button[kind="secondary"]:hover,
+[data-testid="stPopoverBody"] [data-testid="stBaseButton-secondary"]:hover {
   background: linear-gradient(#f8fbff, #e1ecf7) !important; border-color: var(--lt-accent) !important;
   color: var(--lt-accent-ink) !important; }
-.stApp button[kind="primary"], .stApp [data-testid="stBaseButton-primary"] {
+[data-testid="stPopoverBody"] button[kind="secondary"]:hover *,
+[data-testid="stPopoverBody"] [data-testid="stBaseButton-secondary"]:hover * { color: var(--lt-accent-ink) !important; }
+.stApp button[kind="primary"], .stApp [data-testid="stBaseButton-primary"],
+[data-testid="stPopoverBody"] button[kind="primary"],
+[data-testid="stPopoverBody"] [data-testid="stBaseButton-primary"] {
   background: linear-gradient(#0ea5e9, #0284c7) !important; color: #ffffff !important;
   border: 1.5px solid #0369a1 !important; box-shadow: 0 1px 3px rgba(2,132,199,.35) !important; }
-.stApp button[kind="primary"] *, .stApp [data-testid="stBaseButton-primary"] * { color: #ffffff !important; }
-.stApp button[kind="primary"]:hover { background: linear-gradient(#0284c7, #0369a1) !important; }
-.stApp button:disabled { background: var(--lt-sunken) !important; color: #7b8798 !important;
-  border-color: var(--lt-line) !important; box-shadow: none !important; }
+.stApp button[kind="primary"] *, .stApp [data-testid="stBaseButton-primary"] *,
+[data-testid="stPopoverBody"] button[kind="primary"] *,
+[data-testid="stPopoverBody"] [data-testid="stBaseButton-primary"] * { color: #ffffff !important; }
+.stApp button[kind="primary"]:hover,
+[data-testid="stPopoverBody"] button[kind="primary"]:hover { background: linear-gradient(#0284c7, #0369a1) !important; }
+.stApp button:disabled, [data-testid="stPopoverBody"] button:disabled { background: var(--lt-sunken) !important;
+  color: #7b8798 !important; border-color: var(--lt-line) !important; box-shadow: none !important; }
 section[data-testid="stSidebar"] button[kind="tertiary"], section[data-testid="stSidebar"]
 [data-testid="stBaseButton-tertiary"] { color: var(--lt-ink2) !important; border: 1px solid transparent !important; }
 section[data-testid="stSidebar"] button[kind="tertiary"]:hover,
@@ -2221,9 +2263,12 @@ section[data-testid="stSidebar"] [data-testid="stBaseButton-tertiary"]:hover {
 .stApp [data-baseweb="textarea"], .stApp input, .stApp textarea { background: var(--lt-surface) !important;
   color: var(--lt-ink) !important; border-color: var(--lt-strong) !important; }
 .stApp [data-baseweb="select"] svg { color: var(--lt-ink2) !important; }
-[data-baseweb="popover"] > div, [data-baseweb="popover"] ul, [data-baseweb="menu"],
-[data-testid="stPopoverBody"] { background: var(--lt-surface) !important; color: var(--lt-ink) !important;
-  border: 1px solid var(--lt-line) !important; }
+[data-baseweb="popover"], [data-testid="stPopoverBody"] { background: var(--lt-surface) !important;
+  color: var(--lt-ink) !important; border: 1px solid var(--lt-line) !important; border-radius: 12px !important;
+  box-shadow: 0 8px 24px rgba(15,23,42,.12), 0 2px 6px rgba(15,23,42,.08) !important; }
+[data-baseweb="popover"] > div, [data-baseweb="popover"] ul, [data-baseweb="menu"] {
+  background: transparent !important; color: var(--lt-ink) !important; border: none !important;
+  box-shadow: none !important; }
 [data-baseweb="popover"] li, [data-baseweb="popover"] li *, [data-testid="stPopoverBody"] * { color: var(--lt-ink); }
 [data-baseweb="popover"] li:hover, [data-baseweb="popover"] li[aria-selected="true"] {
   background: var(--lt-accent-soft) !important; }
@@ -2251,7 +2296,9 @@ section[data-testid="stSidebar"] [data-testid="stBaseButton-tertiary"]:hover {
 .stApp [data-testid="stBaseButton-segmented_control"] *, .stApp [data-testid="stBaseButton-segmented_controlActive"] * {
   color: inherit !important; }
 /* progress bars: a visible light track */
-.stApp [data-testid="stProgress"] [role="progressbar"] > div > div { background-color: #d5dde7 !important; }
+.stApp [data-testid="stProgress"] [role="progressbar"] > div > div,
+[data-testid="stPopoverBody"] [data-testid="stProgress"] [role="progressbar"] > div > div {
+  background-color: #d5dde7 !important; }
 /* metrics, alerts, chat bubbles, toasts */
 [data-testid="stMetricLabel"], [data-testid="stMetricLabel"] p { color: var(--lt-muted) !important; }
 [data-testid="stMetricValue"] { color: var(--lt-ink) !important; }
@@ -2266,17 +2313,21 @@ section[data-testid="stSidebar"] [data-testid="stBaseButton-tertiary"]:hover {
   !important; box-shadow: var(--lt-shadow); }
 [data-testid="stToast"] { background: var(--lt-surface) !important; color: var(--lt-ink) !important;
   border: 1px solid var(--lt-line) !important; }
-/* charts sit on white cards so their edges are clear */
-.stApp [data-testid="stPlotlyChart"] { background: #ffffff; border: 1px solid #d3dbe5; border-radius: 10px;
+/* charts carry their own paper_bgcolor; draw only the light-mode card border here to avoid flashes */
+.stApp [data-testid="stPlotlyChart"] { border: 1px solid #d3dbe5; border-radius: 10px;
   overflow: hidden; }
 </style>
 """
 
 restore_lab_settings()
-st.markdown(STYLE + (LIGHT_STYLE if ss.light else ""), unsafe_allow_html=True)
+st.markdown(LIGHT_STYLE if ss.light else "", unsafe_allow_html=True)
 plots.set_theme(not ss.light)       # charts, tables and diagrams follow the top-bar theme switch
 nav_rail()
-top = st.empty()                    # filled after the page runs, so this run's results are already counted
+with st.sidebar:
+    st.markdown(STYLE, unsafe_allow_html=True)
+    components.html(THEME_GUARD, height=0)
+# Persistent container (not st.empty) keeps the top bar mounted in place while the page below runs.
+top = st.container(border=True, key="card_top_bar")
 PAGES[ss.nav]()
 check_progress_achievements()
 top_bar(top)
