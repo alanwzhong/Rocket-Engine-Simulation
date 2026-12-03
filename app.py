@@ -90,21 +90,27 @@ st.plotly_chart = partial(DeltaGenerator.plotly_chart, st._main)   # st.plotly_c
 
 # Streamlit's own theme picker (menu -> Settings) saves a choice in the browser that overrides this app's theme:
 # a saved "Light" made the app's dark mode render light, a saved "Dark" gave Streamlit's red-accent preset. This
-# script drops any saved preset (once, then reloads) and the stylesheet hides the picker, so the top-bar switch
-# is the only theme control.
+# script drops a saved *preset* and reloads once, and the stylesheet hides the picker, so the top-bar switch is the
+# only theme control. Only the preset names are removed: the app's own theme is saved as "Custom Theme" (Streamlit
+# 1.50) or "Custom Theme Dark/Light/Auto" (1.68, Community Cloud), and removing that re-saves it on every load,
+# which reloaded the page forever (the flicker on the deployed app). The reload also happens at most once per tab.
 THEME_GUARD = """<script>
 (function () {
   try {
-    const store = window.parent.localStorage;
+    const PRESETS = ["Light", "Dark", "Use system setting"];
+    const store = window.parent.localStorage, tab = window.parent.sessionStorage;
     let stale = false;
     for (let n = store.length - 1; n >= 0; n--) {
       const k = store.key(n);
       if (!k || k.indexOf("stActiveTheme-") !== 0) continue;
       let name = "";
-      try { name = JSON.parse(store.getItem(k)).name; } catch (e) {}
-      if (name !== "Custom Theme") { store.removeItem(k); stale = true; }
+      try { name = JSON.parse(store.getItem(k)).name; } catch (e) { continue; }
+      if (PRESETS.indexOf(name) >= 0) { store.removeItem(k); stale = true; }
     }
-    if (stale) window.parent.location.reload();
+    if (stale && !tab.getItem("rocketlabThemeReset")) {
+      tab.setItem("rocketlabThemeReset", "1");
+      window.parent.location.reload();
+    }
   } catch (e) {}
 })();
 </script>"""
