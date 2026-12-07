@@ -6,6 +6,7 @@ UI layer only. All thermodynamics lives in core/; missions in game/; drawings in
 """
 from __future__ import annotations
 
+import hashlib
 import html
 import inspect
 import itertools
@@ -13,6 +14,7 @@ import json
 from dataclasses import fields, is_dataclass, replace
 from datetime import datetime
 from functools import partial
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -31,9 +33,9 @@ from core.turbopump import Turbopump, CYCLES, DRIVE_GASES
 from core.atmosphere import pressure as atm_pressure
 from core import validation, performance, export, sweep, investigations
 from core.turbopump import delivered_power
-from game.missions import MISSIONS
-from game import campaign, quiz, achievements as ach
-from viz import plots, diagram, scene3d, explorer as xview
+from game.missions import GAUGE_TARGETS, MISSIONS, mission_config
+from game import campaign, quiz, achievements as ach, assembly as asm, flight_missions as fm
+from viz import plots, diagram, scene3d, explorer as xview, workbench, replay, menu_art
 
 st.set_page_config(page_title="Rocket Engine Virtual Lab", layout="wide")
 
@@ -116,6 +118,45 @@ THEME_GUARD = """<script>
 </script>"""
 
 
+# ---------------------------------------------------------------- two-way bridge for the interactive views
+# A tiny static custom component (viz/bridge/index.html): it hosts a self-contained page, reloads it only when
+# its version changes, passes small data updates in without reloading, and returns explicit events (a completed
+# placement, a button) as its value. Playback and dragging stay in the browser and never cause a rerun.
+_bridge_component = components.declare_component("rocketlab_bridge",
+                                                 path=str(Path(__file__).parent / "viz" / "bridge"))
+
+
+def bridge(page_html, height, key, data=None, version=None):
+    """Render a hosted page; return a new event dict from it (once), or None."""
+    version = version or _page_version(page_html)
+    ev = _bridge_component(html=page_html, height=height, version=version, data=data or {}, key=key,
+                           default=None)
+    seen = ss.setdefault("_bridge_seen", {})
+    if isinstance(ev, dict) and ev.get("id") and ev["id"] != seen.get(key):
+        seen[key] = ev["id"]
+        return ev
+    return None
+
+
+def queue_inputs(values):
+    """Control values to apply at the start of the next run, before any widget exists (Streamlit refuses to
+    change a widget's value after it has been drawn in the current run)."""
+    ss.setdefault("_pending_inputs", {}).update(values)
+
+
+def apply_pending_inputs():
+    for key, value in ss.pop("_pending_inputs", {}).items():
+        ss[key] = value
+        if key.startswith(PERSIST):                     # the Free Play memory must agree with the new value
+            ss.setdefault("_ctl_vals", {})[key] = value
+
+
+def control_values(prefix, settings):
+    """Current value of each control (session state, else the remembered Free Play value, else its default)."""
+    kept = ss.get("_ctl_vals", {})
+    return {k: ss.get(prefix + k, kept.get(prefix + k, s.default)) for k, s in settings.items()}
+
+
 def toggle_theme():
     ss.light = not ss.light
     st.query_params["theme"] = "light" if ss.light else "dark"
@@ -140,9 +181,16 @@ def wkey(prefix, name):
 
 
 def restore_lab_settings():
-    """Put back Free Play control values that Streamlit dropped while another page was open."""
+    """
+    Put back Free Play control values while another page is open, and re-assign them at the start of every run.
+
+    Streamlit sends a session-state value to a widget's display only if it was assigned in the same run that
+    draws the widget; a value assigned on an earlier run (on another page) would still be used by Python but
+    the slider would show its default. Re-assigning each remembered value that the student has not just changed
+    (equal to the remembered one, or missing) keeps the display and the value in step.
+    """
     for key, value in ss.get("_ctl_vals", {}).items():
-        if key not in ss:
+        if key not in ss or ss[key] == value:
             ss[key] = value
 
 
@@ -418,7 +466,9 @@ def basic_controls(prefix: str, locked: dict | None = None, collapsed=False) -> 
                                        disabled=L("tank_T_init"))
         cfg["valve_area"] = c3.slider("Valve flow area (mm²)", 1.0, 500.0, 30.0, 1.0, key=wkey(prefix, "Av")) * 1e-6
         cfg["T_feed"] = cfg["tank_T_init"]
-    cfg["throttle"] = c3.slider("Throttle / valve opening", 0.0, 1.0, 1.0, 0.05, key=wkey(prefix, "thr"))
+    cfg["throttle"] = c3.slider("Throttle / valve opening", *asm.slider_args("basic", "thr")[:2],
+                                float(locked.get("throttle", 1.0)), asm.slider_args("basic", "thr")[2],
+                                key=wkey(prefix, "thr"), disabled=L("throttle"))
     a.caption(f"γ = {gas.gamma:.3f} · molar mass {gas.molar_mass:.1f} kg/kmol")
 
     a, b = t_ch.columns(2)
@@ -428,7 +478,9 @@ def basic_controls(prefix: str, locked: dict | None = None, collapsed=False) -> 
 
     a, b = t_noz.columns(2)
     dt = a.slider("Throat diameter (mm)", 2.0, 200.0, 60.0 if feed_mode == "pump" else 8.0, 0.5, key=wkey(prefix, "dt"))
-    eps = a.slider("Expansion ratio Ae/At", 1.0, 200.0, 8.0 if feed_mode == "pump" else 20.0, 0.5,
+    eps = a.slider("Expansion ratio Ae/At", *asm.slider_args("basic", "eps")[:2],
+                   float(locked.get("expansion_ratio", 8.0 if feed_mode == "pump" else 20.0)),
+                   asm.slider_args("basic", "eps")[2], disabled=L("expansion_ratio"),
                    key=wkey(prefix, "eps"))
     geom = divergence_controls(b, prefix, dt / 1000, eps)
     a.caption(f"Exit diameter = {geom.exit_diameter*1000:.1f} mm")
@@ -458,7 +510,8 @@ def basic_controls(prefix: str, locked: dict | None = None, collapsed=False) -> 
 
 def divergence_controls(c, prefix, throat_diameter, eps, **geom_kw):
     """Conical-nozzle half-angle and divergence loss; returns the NozzleGeometry."""
-    half = c.slider("Nozzle cone half-angle α (deg)", 8.0, 30.0, 15.0, 0.5, key=wkey(prefix, "half"),
+    half = c.slider("Nozzle cone half-angle α (deg)", *asm.slider_args("full", "half")[:2], 15.0,
+                    asm.slider_args("full", "half")[2], key=wkey(prefix, "half"),
                     help="Smaller angles waste less momentum sideways but make a longer, heavier nozzle.")
     loss = c.checkbox("Include divergence loss λ = (1 + cos α)/2", True, key=wkey(prefix, "divl"),
                       help="Untick to see the ideal, perfectly axial exit flow.")
@@ -524,8 +577,11 @@ def full_controls(prefix: str, locked: dict | None = None, collapsed=False, prev
 
     # ---- valves (+ mid-burn event; its timing is resolved after the burn schedule is known)
     a, b, c3 = t_valve.columns(3)
-    fv = a.slider("Fuel mixing valve (%)", 0, 100, 100, 1, key=wkey(prefix, "fv")) / 100
-    ov = b.slider("LOX mixing valve (%)", 0, 100, 100, 1, key=wkey(prefix, "ov")) / 100
+    lo, hi, step = asm.slider_args("full", "fv")         # limits shared with the workbench parts and player inputs
+    fv = a.slider("Fuel mixing valve (%)", lo, hi, int(round(100 * locked.get("fuel_valve", 1.0))), step,
+                  key=wkey(prefix, "fv"), disabled=L("fuel_valve")) / 100
+    ov = b.slider("LOX mixing valve (%)", lo, hi, int(round(100 * locked.get("ox_valve", 1.0))), step,
+                  key=wkey(prefix, "ov"), disabled=L("ox_valve")) / 100
     thr_on = c3.checkbox("Throttle both valves mid-burn", key=wkey(prefix, "thr_on"), disabled=L("throttle_time"),
                          help="Operate the engine during the run: at the chosen moment both valves close part-way, "
                               "and the chamber goes through a second transient.")
@@ -542,7 +598,9 @@ def full_controls(prefix: str, locked: dict | None = None, collapsed=False, prev
     lstar = a.slider("Chamber length L* = V/At (m)", 0.4, 3.0, 1.1, 0.05, key=wkey(prefix, "ls"),
                      help="Longer = more time for the propellant to burn, slower start-up, more wall to cool.")
     cr = b.slider("Contraction ratio Ac/At", 2.0, 8.0, 4.0, 0.5, key=wkey(prefix, "cr"))
-    eps = b.slider("Expansion ratio Ae/At", 1.5, 100.0, 6.0, 0.5, key=wkey(prefix, "eps"))
+    eps = b.slider("Expansion ratio Ae/At", *asm.slider_args("full", "eps")[:2],
+                   float(locked.get("expansion_ratio", 6.0)), asm.slider_args("full", "eps")[2],
+                   key=wkey(prefix, "eps"), disabled=L("expansion_ratio"))
     geom = divergence_controls(c3, prefix, dt / 1000, eps, contraction_ratio=cr)
 
     # ---- cooling
@@ -557,11 +615,13 @@ def full_controls(prefix: str, locked: dict | None = None, collapsed=False, prev
     a.caption(f"k = {WALL_MATERIALS[mat][0]:.0f} W/m·K, limit {WALL_MATERIALS[mat][1]:.0f} K")
     off = cooling == "none"
     tw = b.slider("Wall thickness (mm)", 0.3, 5.0, 1.0, 0.1, key=wkey(prefix, "tw"), disabled=off)
-    nch = b.slider("Number of channels", 20, 300, 100, 5, key=wkey(prefix, "nch"), disabled=off)
-    wch = c3.slider("Channel width (mm)", 0.5, 4.0, 1.2, 0.1, key=wkey(prefix, "wch"), disabled=off)
-    hch = c3.slider("Channel height (mm)", 0.5, 8.0, 2.5, 0.1, key=wkey(prefix, "hch"), disabled=off)
+    lim = partial(asm.slider_args, "full")
+    nch = b.slider("Number of channels", *lim("nch")[:2], 100, lim("nch")[2], key=wkey(prefix, "nch"), disabled=off)
+    wch = c3.slider("Channel width (mm)", *lim("wch")[:2], 1.2, lim("wch")[2], key=wkey(prefix, "wch"), disabled=off)
+    hch = c3.slider("Channel height (mm)", *lim("hch")[:2], 2.5, lim("hch")[2], key=wkey(prefix, "hch"), disabled=off)
     jacket = CoolingJacket(nch, wch / 1000, hch / 1000, tw / 1000, mat)
-    film = b.slider("Film cooling: % of fuel sprayed on the wall", 0, 25, 0, 1, key=wkey(prefix, "film"),
+    film = b.slider("Film cooling: % of fuel sprayed on the wall", *lim("film")[:2], 0, lim("film")[2],
+                    key=wkey(prefix, "film"),
                     help="Film fuel shields the wall but does not burn, so it costs some Isp.") / 100
 
     # ---- turbopump
@@ -574,15 +634,17 @@ def full_controls(prefix: str, locked: dict | None = None, collapsed=False, prev
                              "jacket spins the turbine on its way to the injector.")
     eta_t, pr, t_in, eta_m = 0.6, 20.0, 900.0, 0.95
     if cycle != "none":
-        eta_t = b.slider("Turbine efficiency", 0.3, 0.85, 0.6, 0.05, key=wkey(prefix, "etat"))
-        eta_m = b.slider("Mechanical efficiency (bearings, gears)", 0.8, 1.0, 0.95, 0.01, key=wkey(prefix, "etam"),
+        eta_t = b.slider("Turbine efficiency", *lim("etat")[:2], 0.6, lim("etat")[2], key=wkey(prefix, "etat"))
+        eta_m = b.slider("Mechanical efficiency (bearings, gears)", *lim("etam")[:2], 0.95, lim("etam")[2],
+                         key=wkey(prefix, "etam"),
                          help="Share of the turbine's power that reaches the pumps: η_m·W_turbine = W_pumps.")
         if cycle == "gas_generator":
-            pr = c3.slider("Turbine pressure ratio", 2.0, 40.0, 20.0, 0.5, key=wkey(prefix, "prgg"))
-            t_in = c3.slider("Turbine inlet temperature (K)", 600.0, 1200.0, 900.0, 10.0, key=wkey(prefix, "tin"),
+            pr = c3.slider("Turbine pressure ratio", *lim("prgg")[:2], 20.0, lim("prgg")[2], key=wkey(prefix, "prgg"))
+            t_in = c3.slider("Turbine inlet temperature (K)", *lim("tin")[:2], 900.0, lim("tin")[2],
+                             key=wkey(prefix, "tin"),
                              help="Set by the gas-generator mixture; limited by uncooled turbine blades.")
         else:
-            pr = c3.slider("Turbine pressure ratio", 1.05, 3.0, 1.4, 0.05, key=wkey(prefix, "prex"),
+            pr = c3.slider("Turbine pressure ratio", *lim("prex")[:2], 1.4, lim("prex")[2], key=wkey(prefix, "prex"),
                            help="The turbine sits in the fuel line: the fuel pump must supply this ratio times the "
                                 "injector inlet pressure.")
     else:
@@ -591,8 +653,11 @@ def full_controls(prefix: str, locked: dict | None = None, collapsed=False, prev
 
     # ---- advanced
     a, b, c3 = t_adv.columns(3)
-    inj_f = a.slider("Injector fuel orifices Cd·A (mm²)", 5.0, 400.0, 55.0, 1.0, key=wkey(prefix, "injf")) * 1e-6
-    inj_o = a.slider("Injector LOX orifices Cd·A (mm²)", 5.0, 400.0, 90.0, 1.0, key=wkey(prefix, "injo")) * 1e-6
+    lim = partial(asm.slider_args, "full")
+    inj_f = a.slider("Injector fuel orifices Cd·A (mm²)", *lim("injf")[:2], 55.0, lim("injf")[2],
+                     key=wkey(prefix, "injf")) * 1e-6
+    inj_o = a.slider("Injector LOX orifices Cd·A (mm²)", *lim("injo")[:2], 90.0, lim("injo")[2],
+                     key=wkey(prefix, "injo")) * 1e-6
     vf = b.slider("Fuel valve Cd·A fully open (mm²)", 5.0, 400.0, 60.0, 1.0, key=wkey(prefix, "vf")) * 1e-6
     vo = b.slider("LOX valve Cd·A fully open (mm²)", 5.0, 400.0, 120.0, 1.0, key=wkey(prefix, "vo")) * 1e-6
     ramp = c3.slider("Valve stroke time (ms)", 5, 300, 50, 5, key=wkey(prefix, "ramp")) / 1000
@@ -653,23 +718,89 @@ def live_preview(cfg):
 # =====================================================================
 # Result displays
 # =====================================================================
-def scene(res, key):
-    """3-D animated view. Cached per result so widget interaction or theme switches do not rebuild it."""
-    cache = ss.setdefault("_scene_cache", {})
-    light = bool(ss.get("light"))
-    entry = cache.get(key)
-    if not isinstance(entry, dict) or entry.get("res") is not res:
-        fig = scene3d.build_scene(res)
-        entry = {"res": res, "fig": fig, "height": int(fig.layout.height), "html": {}}
+# Per-session caches of built views. A 3-D entry is ~3 MB of figure plus ~3.4 MB of page, so they are bounded
+# (most recently used kept) and hold only the current theme's page: unbounded, one student visiting every lab
+# and chapter in both themes kept ~110 MB, enough for a few students to exhaust a small hosted server.
+SCENE_CACHE_SIZE, REPLAY_CACHE_SIZE = 3, 6
+
+
+def _cache_entry(name, key):
+    """(cache, entry or None) for a bounded session cache; a hit becomes the most recently used entry."""
+    cache = ss.setdefault(name, {})
+    entry = cache.pop(key, None)
+    if entry is not None:
         cache[key] = entry
+    return cache, entry
+
+
+def _cache_store(cache, key, entry, limit):
+    cache[key] = entry
+    while len(cache) > limit:
+        cache.pop(next(iter(cache)))                    # dicts keep insertion order: the first is the oldest
+
+
+def _page_version(page):
+    return hashlib.md5(page.encode(), usedforsecurity=False).hexdigest()   # a change marker, not security
+
+
+def scene(res, key, ctx=None):
+    """
+    3-D animated view with its telemetry panel, playback controls and the inputs a student can edit.
+
+    Shared by Free Play and Mission Mode. `ctx`: prefix (widget-key prefix of the page's controls), locked
+    (mission locks) and targets (mission targets for the gauges). The figure and its page are cached per result,
+    theme and targets, so widget interaction does not rebuild them; the inputs travel as data, so changing a
+    control does not reload the player either.
+    """
+    ctx = ctx or {}
+    lab = "full" if getattr(res, "kind", "") == "full" else "basic"
+    targets = ctx.get("targets")
+    light = bool(ss.get("light"))
+    cache, entry = _cache_entry("_scene_cache", key)
+    if not isinstance(entry, dict) or entry.get("res") is not res or entry.get("targets") != targets:
+        fig = scene3d.build_scene(res, targets=targets)
+        entry = {"res": res, "fig": fig, "height": int(fig.layout.height), "html": {}, "targets": targets}
+        _cache_store(cache, key, entry, SCENE_CACHE_SIZE)
+    if light not in entry["html"]:                     # only the current theme's page is kept
+        page = scene3d.player_html(entry["fig"], light=light)
+        entry["html"] = {light: (page, _page_version(page))}
+    page, version = entry["html"][light]
+    prefix = ctx.get("prefix")
+    inputs = (asm.player_inputs(lab, control_values(prefix, asm.lab_settings(lab)), ctx.get("locked"))
+              if prefix else [])
+    ev = bridge(page, entry["height"] + 260, key=key + "_player", data={"inputs": inputs}, version=version)
+    if ev and ev.get("type") == "set_inputs" and prefix:
+        ok, bad = asm.validate_inputs(lab, ev.get("values"), ctx.get("locked"))
+        for k_, why in bad:
+            st.warning(why, icon=":material/lock:")
+        if ok:
+            queue_inputs({prefix + k_: v for k_, v in ok.items()})
+            names = ", ".join(f"{asm.lab_settings(lab)[k_].label} = {asm.lab_settings(lab)[k_].show(v)}"
+                              for k_, v in ok.items())
+            st.toast(f"Set {names}. The controls show it now; run again to see its effect.", icon=":material/tune:")
+            st.rerun()
+    st.caption("Play / Pause / Restart, step frame by frame, or jump to ignition, a throttle change or shutdown: "
+               "the model, the clock and every gauge follow the same frame. Click a gauge for its history; click the "
+               "nozzle or a valve (or a chip under the controls) to change that input for the next run. Drag to "
+               "rotate, scroll to zoom. Chamber and nozzle are to scale; tanks, pumps, valves and pipes are symbolic.")
+
+
+def launch_replay(res, key, ctx=None, flight=None):
+    """Launch Replay of a run (prescribed ascent or test stand) or of a flight-model result, on one clock."""
+    ctx = ctx or {}
+    light = bool(ss.get("light"))
+    status = ctx.get("status")
+    src = flight if flight is not None else res
+    cache, entry = _cache_entry("_replay_cache", key)
+    if not isinstance(entry, dict) or entry.get("src") is not src or entry.get("status") != status:
+        data = replay.replay_from_flight(src, status) if flight is not None else replay.replay_from_run(src, status)
+        entry = {"src": src, "status": status, "data": data, "html": {}}
+        _cache_store(cache, key, entry, REPLAY_CACHE_SIZE)
     if light not in entry["html"]:
-        entry["html"][light] = scene3d.player_html(entry["fig"], light=light)
-    # the player keeps Play / Resume / Pause outside the figure, so animation redraws never swallow a click
-    components.html(entry["html"][light], height=entry["height"] + 6, scrolling=False)
-    st.caption("▶ Play from start runs the whole burn (start-up and shutdown in slow motion); drag the slider to scrub. "
-               "Hover the numbered stations ①–④ and the blue dots for live values: the cards and gauges follow the "
-               "playback. Drag to rotate, scroll to zoom. Moving dots show where propellant and gas are flowing. "
-               "Chamber and nozzle are to scale; tanks, pumps, valves and pipes are symbolic.")
+        page = replay.replay_html(entry["data"], light)
+        entry["html"] = {light: (page, _page_version(page))}
+    page, version = entry["html"][light]
+    bridge(page, 760, key=key + "_replay", version=version)
 
 
 def downloads(res, key):
@@ -779,7 +910,7 @@ def history_tabs(tabs, key):
     return speed
 
 
-def show_basic(res, key="basic"):
+def show_basic(res, key="basic", ctx=None):
     cfg = res.config
     k_peak = int(np.argmax(res.thrust))
     m = st.columns(5)
@@ -787,20 +918,24 @@ def show_basic(res, key="basic"):
     m[1].metric("Isp at peak", f"{res.isp[k_peak]:.1f} s")
     m[2].metric("Peak chamber pressure", f"{res.p_c.max()/1e5:.1f} bar")
     m[3].metric("Total impulse", f"{res.total_impulse:,.0f} N·s")
-    m[4].metric("Propellant used", f"{res.M_out[-1]:.2f} kg")
+    m[4].metric("Propellant used", f"{res.M_in[-1]:.2f} kg")
     warnings_box(res)
 
-    t_view, t_hist, t_inst, t_energy, t_steady, t_data = st.tabs(
-        [":material/view_in_ar: 3-D view", ":material/show_chart: Over time", ":material/search: Inspect an instant",
-         ":material/bolt: Energy", ":material/balance: Steady vs transient", ":material/table_view: Data & checks"])
+    t_view, t_replay, t_hist, t_inst, t_energy, t_steady, t_data = st.tabs(
+        [":material/view_in_ar: 3-D view", ":material/flight_takeoff: Launch replay", ":material/show_chart: Over time",
+         ":material/search: Inspect an instant", ":material/bolt: Energy", ":material/balance: Steady vs transient",
+         ":material/table_view: Data & checks"])
     with t_view:
-        scene(res, key)
+        scene(res, key, ctx)
+    with t_replay:
+        launch_replay(res, key, ctx)
     with t_hist:
         climb_section(res, key, history_tabs(plots.basic_tabs(res), key))
 
     with t_inst:
         @fragment
         def inspect():
+            plots.set_theme(not ss.light)
             k = st.slider("Pick a moment in the run", 0, res.t.size - 1, k_peak, key=key + "_k", format="step %d")
             st.caption(f"t = {res.t[k]:.3f} s · {res.regime[k]}" + altitude_note(res, k))
             st.plotly_chart(diagram.basic_schematic(res, k), theme=None, key=key + "_sch")
@@ -817,7 +952,7 @@ def show_basic(res, key="basic"):
         downloads(res, key)
 
 
-def show_full(res, key="full"):
+def show_full(res, key="full", ctx=None):
     cfg = res.config
     k0 = res.steady_index()
     s = res.summary()
@@ -836,18 +971,22 @@ def show_full(res, key="full"):
                 f"+{s['Fuel at injector [K]'] - cfg.propellant.fuel.T_tank:.0f} K from cooling", delta_color="off")
     warnings_box(res)
 
-    tab_names = [":material/view_in_ar: 3-D view", ":material/show_chart: Over time", ":material/search: Inspect an instant",
+    tab_names = [":material/view_in_ar: 3-D view", ":material/flight_takeoff: Launch replay",
+                 ":material/show_chart: Over time", ":material/search: Inspect an instant",
                  ":material/bolt: Energy & power", ":material/balance: Steady vs transient",
                  ":material/science: Mixture map", ":material/table_view: Data & checks"]
-    t_view, t_hist, t_inst, t_energy, t_steady, t_mix, t_data = st.tabs(tab_names)
+    t_view, t_replay, t_hist, t_inst, t_energy, t_steady, t_mix, t_data = st.tabs(tab_names)
     with t_view:
-        scene(res, key)
+        scene(res, key, ctx)
+    with t_replay:
+        launch_replay(res, key, ctx)
     with t_hist:
         climb_section(res, key, history_tabs(plots.engine_tabs(res), key))
 
     with t_inst:
         @fragment
         def inspect():
+            plots.set_theme(not ss.light)
             k = st.slider("Pick a moment in the run", 0, res.t.size - 1, k0, key=key + "_k", format="step %d")
             st.caption(f"t = {res.t[k]:.3f} s · {res.regime[k]}" + altitude_note(res, k))
             st.plotly_chart(diagram.full_schematic(res, k), theme=None, key=key + "_sch")
@@ -937,11 +1076,15 @@ def power_section(res, key):
     b.latex(r"\eta_m \dot W_{turbine} = \dot W_{pumps} = \sum \dot m\,\Delta p / (\rho\,\eta_p)")
     if cfg.turbopump.cycle == "gas_generator":
         d = DRIVE_GASES[cfg.propellant.name]
-        frac = 100 * res.mdot_gg[k] / max(res.mdot_gg[k] + res.mdot_in[k], 1e-12)
-        b.markdown(f"- Gas generator burns **{res.mdot_gg[k]:.3f} kg/s** ({frac:.1f}% of all propellant) at "
-                   f"O/F {d['gg_of']:.2f}, {cfg.turbopump.T_inlet:.0f} K\n"
-                   f"- Engine Isp **{res.isp[k]:.1f} s** → system Isp **{res.isp_system[k]:.1f} s** once the dumped "
-                   "turbine exhaust is counted")
+        if np.isfinite(res.mdot_gg[k]):
+            frac = 100 * res.mdot_gg[k] / max(res.mdot_gg[k] + res.mdot_in[k], 1e-12)
+            b.markdown(f"- Gas generator burns **{res.mdot_gg[k]:.3f} kg/s** ({frac:.1f}% of all propellant) at "
+                       f"O/F {d['gg_of']:.2f}, {cfg.turbopump.T_inlet:.0f} K\n"
+                       f"- Engine Isp **{res.isp[k]:.1f} s** → system Isp **{res.isp_system[k]:.1f} s** once the dumped "
+                       "turbine exhaust is counted")
+        else:
+            b.markdown("- Gas generator **cannot close the power balance** at this operating point "
+                       "(infinite GG flow required; system Isp drops to **0.0 s**).")
         b.caption("Open cycle: the turbine gas does no useful work after the turbine, so every kg of it lowers the "
                   "whole engine's Isp. Higher turbine pressure ratio or inlet temperature → less GG flow.")
     else:
@@ -972,7 +1115,7 @@ def page_menu():
                 "Pick where to start; the left rail takes you anywhere, and the bar at the top keeps your saved runs, "
                 "mission progress, quiz score and badges one click away.")
     cards = [
-        (":material/flag: Mission Mode", "A NASA story campaign: nine chapters from your first test firing to an 'impossible' "
+        (":material/flag: Mission Mode", "A NASA story campaign: ten chapters from your first test firing to an 'impossible' "
                             "flight engine. Easy → Hard → Extreme → Expert → Impossible.", "Mission Mode"),
         (":material/quiz: Investigations Lab", "Five experiments with charts. Read them, name the major finding, answer the "
                                   "follow-up questions, and score points.", "Investigations Lab"),
@@ -991,6 +1134,7 @@ def page_menu():
         cols = st.columns(3)
         for col, (title, text, page) in zip(cols, row):
             with col.container(border=True, key=card_key()):
+                st.markdown(menu_art.art_html(page, alt=page), unsafe_allow_html=True)
                 st.markdown(f"### {title}")
                 st.write(text)
                 st.button("Open", key="menu_" + page, use_container_width=True, on_click=go_to, args=(page,))
@@ -1053,7 +1197,10 @@ def results_header(res, cfg, key, button):
                       f"last ran, not the controls above. Press **{button}** to update them.",
                       icon=":material/history:")
         with right.expander("Settings that produced these results", icon=":material/list_alt:"):
-            st.dataframe(run_settings_table(res.config, cfg), hide_index=True, **_df_full_width())
+            if ss.get("light"):            # the data grid cannot follow the app's own light theme: use its table
+                render_table(run_settings_table(res.config, cfg), max_height=320)
+            else:
+                st.dataframe(run_settings_table(res.config, cfg), hide_index=True, **_df_full_width())
     return stale
 
 
@@ -1071,15 +1218,16 @@ def page_basic():
                "Comparison Mode.")
     cfg = basic_controls("fp_")
     go, reset = run_bar("Run simulation", "fp")
+    busy = st.container()          # always here: holds the spinner, so the results below never shift
     if go:
-        with st.spinner("Integrating the chamber equations…"):
+        with busy, st.spinner("Integrating the chamber equations…"):
             ss.last_basic = run_basic(cfg)
             record_run(ss.last_basic, "Free Play · Basic Lab")
     if reset:
         ss.last_basic = None
     if ss.last_basic is not None:
         results_header(ss.last_basic, cfg, "fp", "Run simulation")
-        show_basic(ss.last_basic, "fp")
+        show_basic(ss.last_basic, "fp", dict(prefix="fp_"))
     else:
         st.info("Set the controls above, then press **Run simulation**.")
 
@@ -1090,15 +1238,20 @@ def page_full():
                "settle as you move the controls; **Ignite** runs the full start-up, burn and shutdown.")
     cfg = full_controls("fe_")
     go, reset = run_bar("Ignite", "fe")
+    busy = st.container()          # always here: holds the spinner, so the results below never shift
     if go:
-        with st.spinner("Simulating start-up, burn and shutdown…"):
+        with busy, st.spinner("Simulating start-up, burn and shutdown…"):
             ss.last_full = run_full(cfg)
             record_run(ss.last_full, "Free Play · Full Engine Lab")
+        ss.asm_applied = None
+        ss._asm_msg = None
     if reset:
         ss.last_full = None
+        ss.asm_applied = None
+        ss._asm_msg = None
     if ss.last_full is not None:
         results_header(ss.last_full, cfg, "fe", "Ignite")
-        show_full(ss.last_full, "fe")
+        show_full(ss.last_full, "fe", dict(prefix="fe_"))
     else:
         st.info("Set the controls above, then press **Ignite**.")
 
@@ -1124,6 +1277,12 @@ def page_missions():
         st.caption(campaign.DISCLAIMER)
     free = st.toggle("Instructor mode: unlock every chapter", key="free_levels",
                      help="For demos and grading: play any chapter without clearing the earlier ones.")
+    track = st.radio("Track", ["Campaign chapters", "Flight Missions (optional)"], horizontal=True, key="ms_track",
+                     help="Flight Missions fly a whole launcher to orbit with a simple flight model. They are optional "
+                          "and kept apart from the campaign's progress and score.")
+    if track.startswith("Flight"):
+        flight_track()
+        return
 
     # ---- campaign map: one column per difficulty tier
     levels = campaign.LEVELS
@@ -1167,10 +1326,16 @@ def page_missions():
     with st.expander("Full technical brief", icon=":material/description:"):
         st.markdown(mis.briefing)
 
-    cfg = (full_controls if full else basic_controls)("ms_" + key, locked=mis.locked)
-    go = st.button("Attempt mission", icon=":material/rocket_launch:", type="primary", key="attempt_" + key)
+    parts = mis.build == "parts"
+    if parts:
+        cfg = mission_parts_build(key)
+    else:
+        cfg = (full_controls if full else basic_controls)("ms_" + key, locked=mis.locked)
+    go = st.button("Attempt mission", icon=":material/rocket_launch:", type="primary", key="attempt_" + key,
+                   disabled=cfg is None)
+    busy = st.container()          # always here: holds the spinner, so the results below never shift
     if go:
-        with st.spinner("Running the test…"):
+        with busy, st.spinner("Running the test…"):
             try:
                 res = run_full(cfg) if full else run_basic(cfg)
                 out = mis.evaluate(res)
@@ -1220,7 +1385,100 @@ def page_missions():
     save_button(a, res, "ms_" + key, f"{lv.chapter.split(' · ')[0]} · attempt {n_try} ({tag})")
     b.caption("Save a failing and a passing attempt, then open Comparison Mode to see exactly what changed.")
     st.divider()
-    (show_full if full else show_basic)(res, "ms_" + key)
+    status = dict(title=(f"MISSION COMPLETE · score {out.score:.1f}" if out.passed else
+                         f"NOT YET · {n_ok} of {len(out.objectives)} objectives met"), ok=bool(out.passed))
+    (show_full if full else show_basic)(res, "ms_" + key, dict(prefix=None if parts else "ms_" + key,
+                                                               locked=mis.locked, targets=GAUGE_TARGETS.get(key),
+                                                               status=status))
+
+
+def flight_track():
+    """Optional Flight Missions: low Earth orbit, geostationary orbit and a payload delivery."""
+    done = ss.setdefault("flight_cleared", {})            # separate from the campaign's progress
+    keys = list(fm.MISSIONS)
+    ss.setdefault("flight_level", keys[0])
+    st.markdown("### :material/rocket_launch: Flight Missions")
+    st.caption("After the engine campaign: fly a whole launcher. These missions use an educational flight model "
+               "(scripted guidance, impulsive orbit burns); see *Educational approximations* below.")
+    for col, k_ in zip(st.columns(len(keys)), keys):
+        m_ = fm.MISSIONS[k_]
+        with col.container(border=True, key=card_key()):
+            st.markdown(f"**{m_.title}**")
+            st.caption(" · ".join(m_.goals[:2]))
+            icon = ":material/check_circle:" if k_ in done else ":material/play_circle:"
+            label = f"{'Best ' + format(done[k_], '.0f') if k_ in done else 'Open'}"
+            if st.button(label, icon=icon, key="fm_pick_" + k_, use_container_width=True,
+                         type="primary" if ss.flight_level == k_ else "secondary"):
+                ss.flight_level = k_
+                st.rerun()
+    key = ss.flight_level
+    m = fm.MISSIONS[key]
+    st.divider()
+    st.markdown(f"## {m.title}")
+    _say(m.speaker, m.briefing)
+    a, b = st.columns([3, 2])
+    with a.container(border=True, key=card_key()):
+        st.markdown(":material/checklist: **Objectives** (all must be met)")
+        st.markdown("\n".join(f"- {g}" for g in m.goals))
+    with b.container(border=True, key=card_key()):
+        st.markdown(":material/lock: **Set by the mission**")
+        st.markdown("\n".join(f"- {k_}: {v}" for k_, v in m.fixed.items()))
+    st.markdown("#### :material/tune: Your flight plan")
+    choices = {}
+    cols = st.columns(len(m.choices))
+    for col, c in zip(cols, m.choices):
+        wk = f"fm_{key}_{c.key}"
+        if c.kind == "select":
+            choices[c.key] = col.selectbox(c.label, c.options, index=c.options.index(c.default), key=wk,
+                                           help=c.help or None)
+        else:
+            choices[c.key] = col.slider(c.label, float(c.lo), float(c.hi), float(c.default), float(c.step), key=wk,
+                                        help=c.help or None)
+    launch = st.button("Launch", icon=":material/rocket_launch:", type="primary", key="fm_launch_" + key)
+    busy = st.container()          # always here: holds the spinner, so the results below never shift
+    if launch:
+        with busy, st.spinner("Flying the mission…"):
+            fr, out = fm.fly(key, choices)
+        tries = ss.setdefault("flight_attempts", {})
+        tries[key] = tries.get(key, 0) + 1
+        ss.flight_last = (key, dict(choices), fr, out, tries[key])
+        if out.passed:
+            done[key] = max(done.get(key, 0.0), out.score)
+            st.rerun()
+    last = ss.get("flight_last")
+    if not (last and last[0] == key):
+        st.caption("No launch yet for this mission.")
+    else:
+        _, ch, fr, out, n_try = last
+        n_ok = sum(o.ok for o in out.objectives)
+        if out.passed:
+            st.success(f"MISSION COMPLETE (attempt {n_try}) · score {out.score:.1f} / 100",
+                       icon=":material/check_circle:")
+            _say(m.speaker, m.debrief)
+        else:
+            st.error(f"NOT YET (attempt {n_try}): {n_ok} of {len(out.objectives)} objectives met.",
+                     icon=":material/cancel:")
+        if ch != choices:
+            st.warning("**Previous launch** · these results come from the plan you launched, not the settings "
+                       "above. Press **Launch** to fly the new plan.", icon=":material/history:")
+        render_table([{"Status": o.ok, "Objective": o.name, "Target": o.target, "Achieved": o.actual, "Why": o.why}
+                      for o in out.objectives], status_labels=("Met", "Missed"))
+        st.caption(("Score: " if out.passed else "Score if every objective were met: ") + out.score_text)
+        for tip in out.tips:
+            st.markdown(":material/lightbulb: " + tip)
+        st.markdown("#### :material/flight_takeoff: Launch replay")
+        status = dict(title=(f"MISSION COMPLETE · score {out.score:.1f}" if out.passed else
+                             f"NOT YET · {n_ok} of {len(out.objectives)} objectives met"), ok=bool(out.passed))
+        launch_replay(None, "fm_" + key, dict(status=status), flight=fr)
+        st.markdown("#### :material/compare_arrows: One choice, two results")
+        desc, alt = m.what_if(ch)
+        fr2, out2 = fm.fly(key, alt)
+        cmp = pd.DataFrame({"Your launch": fm.summary(fr), f"What if: {desc}": fm.summary(fr2)})
+        cmp.loc["Mission"] = ["passed" if out.passed else "not yet", "passed" if out2.passed else "not yet"]
+        render_table(cmp, index_label="Result")
+        st.caption("The same flight model run twice, changing only that one choice.")
+    with st.expander("Educational approximations in the flight model", icon=":material/science:"):
+        st.markdown("\n".join(f"- {a_}" for a_ in fm.ASSUMPTIONS))
 
 
 # ---------------------------------------------------------------- achievements
@@ -1342,7 +1600,7 @@ def page_achievements():
                "Mode attempt. Mission, quiz and lab badges come from your progress. Achievements last for this "
                "browser session.")
     show = st.radio("Show", ["All", "Unlocked", "Locked"], horizontal=True, key="ach_filter")
-    st.html(_achievement_css(plots.DARK))
+    st.html(_achievement_css(not ss.get("light")))
     cat_icons = {
         ach.FREE: ":material/local_fire_department:",
         ach.MISSIONS: ":material/flag:",
@@ -1941,8 +2199,9 @@ def _part_metrics(name, res, k):
         return [("Regime", res.regime[k].split(" (")[0]), ("Exit Mach", f"{res.Me[k]:.2f}"),
                 ("Thrust", f"{res.thrust[k]/1e3:.2f} kN"), ("Isp", f"{res.isp[k]:.0f} s")]
     if name == "Turbopump":
+        gg_str = f"{res.mdot_gg[k]:.3f} kg/s" if np.isfinite(res.mdot_gg[k]) else "∞ (can't close)"
         return [("Turbine power", f"{res.turbine_power[k]/1e3:.1f} kW"), ("Pumps need", f"{res.pump_power[k]/1e3:.1f} kW"),
-                ("Gas-generator flow", f"{res.mdot_gg[k]:.3f} kg/s"), ("System Isp", f"{res.isp_system[k]:.0f} s")]
+                ("Gas-generator flow", gg_str), ("System Isp", f"{res.isp_system[k]:.0f} s")]
     return [("Outside pressure", f"{res.pa[k]/1e5:.3f} bar"), ("Exit pressure", f"{res.pe[k]/1e5:.3f} bar"),
             ("p_e / p_a", f"{res.pe[k]/max(res.pa[k], 1.0):.2f}")]
 
@@ -1971,14 +2230,116 @@ def _keep_part():
         ss.exp_current = ss.exp_part
 
 
+def assembly_event(state, ev):
+    """Apply a workbench event (place, remove, undo, reset) to an assembly: (state, ok, text), or None."""
+    kind = ev.get("type")
+    if kind == "place":
+        return asm.place(state, str(ev.get("variant")), str(ev.get("slot")))
+    if kind == "remove":
+        return asm.remove(state, str(ev.get("slot")))
+    if kind == "undo":
+        return asm.undo(state)
+    if kind == "reset":
+        return asm.reset(state)
+    return None
+
+
+def mission_parts_build(key):
+    """
+    A parts mission's controls: the assembly workbench in place of sliders. Everything the parts do not set is
+    fixed by the mission. Returns the engine to fly, or None while a slot is still empty.
+    """
+    skey = "ms_asm_" + key
+    state = ss.setdefault(skey, asm.new_assembly())          # this mission's build, apart from the Explorer's
+    base = mission_config(key, {})
+    burn = base.valve_close_time - base.valve_open_time
+    climb = f", climbing {base.climb[0] / 1e3:.0f} → {base.climb[1] / 1e3:.0f} km" if base.climb else ""
+    st.caption(f":material/lock: **Fixed by this mission:** {MISSIONS[key].locked['propellant']} · "
+               f"throat {base.nozzle.throat_diameter * 1e3:.0f} mm · fuel pump {base.p_fuel_supply / 1e5:.0f} bar · "
+               f"LOX pump {base.p_ox_supply / 1e5:.0f} bar · {base.jacket.material} wall · {burn:.0f} s burn{climb}.")
+    now = {k: s_.default for k, s_ in asm.FULL_SETTINGS.items()}
+    now.update(asm.assembly_settings(state))
+    data = dict(slots=state["slots"], can_undo=bool(state["history"]), changes=[],
+                now={k: asm.FULL_SETTINGS[k].show(v) for k, v in now.items()},
+                message=ss.pop("_msg_" + skey, None))
+    ev = bridge(workbench.workbench_html(bool(ss.get("light")), mission=True), 680, key="ms_bench_" + key, data=data)
+    out = assembly_event(state, ev) if ev else None
+    if out:
+        ss[skey], ok, text = out
+        ss["_msg_" + skey] = dict(ok=ok, text=text)
+        st.rerun()
+    missing = asm.missing_slots(state["slots"])
+    if missing:
+        st.info("Fit a part to every slot to attempt the mission. Still empty: " + ", ".join(missing) + ".",
+                icon=":material/build:")
+        return None
+    cfg = mission_config(key, asm.parts_choices(state["slots"]))
+    live_preview(cfg)
+    return cfg
+
+
+def explorer_assembly():
+    """Assembly workbench: drag parts onto slots, inspect what they change, then apply them to the lab."""
+    state = ss.setdefault("assembly", asm.new_assembly())        # kept apart from the lab controls until Apply
+    current = control_values("fe_", asm.FULL_SETTINGS)
+    settings = asm.assembly_settings(state)
+    if ss.get("asm_applied") is not None and any(
+            asm.FULL_SETTINGS[k].show(current[k]) != asm.FULL_SETTINGS[k].show(v) for k, v in settings.items()):
+        ss.asm_applied = None
+        ss._asm_msg = None
+    data = dict(slots=state["slots"], can_undo=bool(state["history"]),
+                now={k: s_.show(v) for k, s_ in asm.FULL_SETTINGS.items() for v in [current[k]]},
+                changes=asm.changes(settings, current),
+                message=ss.pop("_asm_msg", None))           # shown once, right after the action that set it
+    page = workbench.workbench_html(bool(ss.get("light")))
+    ev = bridge(page, 680, key="asm_bench", data=data)
+    if ev:
+        kind = ev.get("type")
+        out = assembly_event(state, ev)
+        if out:
+            state, ok, text = out
+        elif kind == "apply":
+            rows = asm.changes(settings, current)
+            queue_inputs({"fe_" + k: v for k, v in settings.items()})
+            ss.asm_applied = rows
+            ok, text = True, (f"Applied to the Full Engine Lab: {len(rows)} control(s) changed." if rows
+                              else "The lab already matches this assembly.")
+        else:
+            ok, text = False, "Unknown action."
+        if kind != "apply":
+            ss.asm_applied = None                         # the assembly changed after the last Apply
+        ss.assembly = state
+        ss._asm_msg = dict(ok=ok, text=text)
+        st.rerun()
+    applied = ss.get("asm_applied")
+    if applied is not None:
+        with st.container(border=True, key=card_key()):
+            st.markdown(":material/download_done: **Applied to the Full Engine Lab.** Its controls and live preview "
+                        "now use these values; every other setting is unchanged. Press **Ignite** there for a new run: "
+                        "until then the lab keeps showing your previous run, marked *Previous run*.")
+            if applied:
+                render_table(pd.DataFrame(applied, columns=["Control", "Before", "Now"]))
+            st.button("Open Full Engine Lab", icon=":material/rocket_launch:", key="asm_open", type="primary",
+                      on_click=go_to, args=("Free Play · Full Engine Lab",))
+    st.caption("Parts are backed by Full Engine Lab settings: each one sets a few controls (shown in the inspector) "
+               "through the same limits as the sliders. Empty slots keep the lab's current setting.")
+
+
 def page_explorer():
     st.header("Engine Explorer")
     st.caption("Look at the engine one part at a time: what it does, the equations the simulator solves for it, "
-               "and what it is doing right now.")
+               "and what it is doing right now. Or build your own in the Assembly workbench.")
+    view = st.radio("View", ["Inspect parts", "Assembly workbench"], horizontal=True, key="exp_view",
+                    label_visibility="collapsed")
+    if view == "Assembly workbench":
+        ss.pop("exp_current", None)
+        explorer_assembly()
+        return
     names = list(PARTS)
     ss.setdefault("exp_current", names[0])
     part = st.segmented_control("Component", names, default=names[0], key="exp_part", on_change=_keep_part,
                                 label_visibility="collapsed") or names[0]
+    ss.exp_current = part
     res = ss.get("last_full")
     note = "your latest Full Engine Lab run"
     if res is None:
@@ -2128,7 +2489,7 @@ def top_bar(box):
             for i, (lab, run) in enumerate(ss.saved_runs):
                 a, b = st.columns([5, 1], vertical_alignment="center")
                 kind = "Full engine" if getattr(run, "kind", "") == "full" else "Basic lab"
-                a.markdown(f"**{lab}**  \n<span style='color:#64748b;font-size:.85rem'>{kind} · "
+                a.markdown(f"**{html.escape(str(lab))}**  \n<span style='color:#64748b;font-size:.85rem'>{kind} · "
                            f"{run.thrust.max()/1e3:.2f} kN · Isp {run.isp[int(np.argmax(run.thrust))]:.0f} s</span>",
                            unsafe_allow_html=True)
                 b.button("", icon=":material/delete:", key=f"top_rm_{i}", help="Remove", on_click=_remove_saved,
@@ -2326,6 +2687,7 @@ section[data-testid="stSidebar"] [data-testid="stBaseButton-tertiary"]:hover {
 """
 
 restore_lab_settings()
+apply_pending_inputs()
 st.markdown(LIGHT_STYLE if ss.light else "", unsafe_allow_html=True)
 plots.set_theme(not ss.light)       # charts, tables and diagrams follow the top-bar theme switch
 nav_rail()

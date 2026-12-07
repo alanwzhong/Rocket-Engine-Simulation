@@ -51,7 +51,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import math
 import numpy as np
-from .numerics import integrate, output_times
+from .numerics import output_times
 from scipy.optimize import brentq
 
 from .gas import G0
@@ -122,11 +122,14 @@ class FullEngineConfig:
 
     def full_stroke(self, t, s):
         """True (elementwise) when the valves are fully stroked: at 1 before the throttle step, at the throttled
-        opening after it. Opening and closing ramps are excluded."""
+        opening after it. Opening, throttling, and closing ramps are excluded."""
         t, s = np.asarray(t), np.asarray(s)
         if self.throttle_time is None:
-            return s >= 1.0
-        return ((t < self.throttle_time) & (s >= 1.0)) | ((t >= self.throttle_time) & (s >= self.throttle_level - 1e-12))
+            return s >= 1.0 - 1e-12
+        ramp = self.valve_ramp if self.throttle_level < 1.0 - 1e-12 else 0.0
+        pre = (t < self.throttle_time) & (s >= 1.0 - 1e-12)
+        post = (t >= self.throttle_time + ramp - 1e-12) & (s >= self.throttle_level - 1e-12)
+        return pre | post
 
     @property
     def plateau_stroke(self):
@@ -224,9 +227,11 @@ def _gg_flows(cfg, mf, mo, m_ft, m_ot):
     gf, go = gas_generator_flow(cfg, mf, mo, P_TANK)
     if not (math.isfinite(gf) and math.isfinite(go)):
         return 0.0, 0.0
-    gf *= min(max(m_ft / (0.005 * cfg.m_fuel_tank0 + 1e-9), 0.0), 1.0)
-    go *= min(max(m_ot / (0.005 * cfg.m_ox_tank0 + 1e-9), 0.0), 1.0)
-    return gf, go
+    # A bipropellant preburner stops if either propellant tank runs dry.
+    f_avail = min(max(m_ft / (0.005 * cfg.m_fuel_tank0 + 1e-9), 0.0), 1.0)
+    o_avail = min(max(m_ot / (0.005 * cfg.m_ox_tank0 + 1e-9), 0.0), 1.0)
+    avail = min(f_avail, o_avail)
+    return gf * avail, go * avail
 
 
 def _rhs(t, y, cfg: FullEngineConfig):
@@ -345,6 +350,7 @@ def simulate_engine(cfg: FullEngineConfig, n_out=400, rtol=1e-7, atol=1e-9) -> F
     y0 = [m0 * of0 / (1 + of0), m0 / (1 + of0), m0 * gas0.cv * 300.0,
           cfg.m_fuel_tank0, cfg.m_ox_tank0, 0.0, 0.0, 0.0, 0.0, 0.0]
 
+    from .numerics import piecewise_integrate, segment_breaks
     events = [cfg.valve_open_time, cfg.valve_close_time - cfg.valve_ramp]
     corners = [cfg.valve_open_time, cfg.valve_open_time + cfg.valve_ramp,
                cfg.valve_close_time - cfg.valve_ramp, cfg.valve_close_time]
@@ -352,16 +358,10 @@ def simulate_engine(cfg: FullEngineConfig, n_out=400, rtol=1e-7, atol=1e-9) -> F
         events.append(cfg.throttle_time)
         corners += [cfg.throttle_time, cfg.throttle_time + cfg.valve_ramp]
     t_eval = output_times(cfg.t_end, n_out, events, cfg.valve_ramp + 0.06)
-    breaks = sorted({0.0, cfg.t_end, *[c for c in corners if 0.0 < c < cfg.t_end]})
-    ts, ys, y = [], [], y0
-    for a, b in zip(breaks[:-1], breaks[1:]):
-        te = t_eval[(t_eval >= a) & (t_eval <= b)]
-        sol = integrate(_rhs, a, b, y, te if len(te) else None, (cfg,), rtol, atol, (b - a) / 40)
-        y = sol.y[:, -1]
-        keep = np.ones(sol.t.size, bool) if not ts else sol.t > ts[-1][-1]
-        ts.append(sol.t[keep]); ys.append(sol.y[:, keep])
-    t = np.concatenate(ts)
-    m_ox, m_f, U, m_ft, m_ot, M_in, M_out, E_in, E_out, M_gg = np.concatenate(ys, axis=1)
+    breaks = segment_breaks(cfg.t_end, corners)
+    t, Y = piecewise_integrate(_rhs, y0, breaks, t_eval, (cfg,), rtol, atol,
+                               methods=("BDF", "Radau", "LSODA"), n_sub=40)
+    m_ox, m_f, U, m_ft, m_ot, M_in, M_out, E_in, E_out, M_gg = Y
 
     n = t.size
     arr = lambda: np.zeros(n)
@@ -402,11 +402,17 @@ def simulate_engine(cfg: FullEngineConfig, n_out=400, rtol=1e-7, atol=1e-9) -> F
         dpio[k] = mo ** 2 / (2 * ox.rho * cfg.inj_cda_ox ** 2)
         gf_true, go_true = gas_generator_flow(cfg, mf, mo, P_TANK)
         gf, go = _gg_flows(cfg, mf, mo, m_ft[k], m_ot[k])
-        mgg[k] = gf + go
+        gg_ok = math.isfinite(gf_true) and math.isfinite(go_true)
+        mgg[k] = gf + go if gg_ok else math.inf
         Wp[k] = (pump_power(mf + gf, P_TANK, cfg.p_fuel_supply, fuel.rho, cfg.pump_efficiency)
                  + pump_power(mo + go, P_TANK, cfg.p_ox_supply, ox.rho, cfg.pump_efficiency))
         Wt[k] = turbine_power(cfg, mf, gf, go, js.T_out)
-        isp_sys[k] = ns.thrust / ((ns.mdot + mgg[k]) * G0) if ns.mdot + mgg[k] > 0 else 0.0
+        if not gg_ok:
+            isp_sys[k] = 0.0
+        elif ns.mdot + mgg[k] > 0:
+            isp_sys[k] = ns.thrust / ((ns.mdot + mgg[k]) * G0)
+        else:
+            isp_sys[k] = 0.0
         regime.append(ns.regime); jackets.append(js); gases.append(gas)
 
         burning = bool(cfg.full_stroke(t[k], s)) and mf + mo > 0

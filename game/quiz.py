@@ -69,7 +69,7 @@ def _inv1(d):
             "It stays about the same", "It rises, then falls back"],
            "More oxygen moves the mixture toward the hottest flame and raises chamber pressure: both heat the wall."),
     ]
-    if max(v, key=lambda r: r["isp"]) is hi:
+    if hi["ox_valve_pct"] == 100 and max(v, key=lambda r: r["isp"]) is hi and max(r["of"] for r in v) < best:
         qs.append(_q("inv1-reach", "The right chart's Isp is still rising at 100% open. Why can't the engine reach "
                                    "the best Isp from the left chart?",
                      f"Fully open, the LOX valve only reaches O/F {hi['of']:.2f}, short of the best O/F {best:.2f}",

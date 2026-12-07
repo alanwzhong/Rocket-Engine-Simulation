@@ -145,6 +145,12 @@ def _axis_key(ref, letter):
     return f"{letter}axis{(ref or letter)[1:]}"
 
 
+def _horizontal_limits(fig, axis):
+    return [s.y0 for s in fig.layout.shapes
+            if s.type == "line" and s.yref == axis and s.y0 == s.y1 and isinstance(s.y0, (int, float))
+            and math.isfinite(s.y0)]
+
+
 def add_playback(fig, values=None, n_frames=None, frame_ms=None, speed=1.0, prefix="t = ", fmt="{:.2f} s"):
     """
     Add Play / Resume / Pause buttons and a slider that draw the curves up to a moving x.
@@ -189,15 +195,29 @@ def add_playback(fig, values=None, n_frames=None, frame_ms=None, speed=1.0, pref
             pad = 0.02 * (hi - lo) if any("markers" in (fig.data[i].mode or "") for i in idx) else 0.0
             xl.range = [lo - pad, hi + pad]
         if yl.range is None:
-            ys = np.concatenate([data[i][1] for i in idx])
+            ys = np.concatenate([*(data[i][1] for i in idx), _horizontal_limits(fig, ya)])
             ys = ys[np.isfinite(ys)]
-            lo, hi = (float(ys.min()), float(ys.max())) if len(ys) else (0.0, 1.0)
-            pad = (hi - lo) or max(abs(hi), 1.0)
-            yl.range = [lo - 0.06 * pad, hi + 0.1 * pad]
-        fig.add_trace(go.Scatter(x=[x_hi, x_hi], y=list(yl.range), mode="lines", xaxis=xa, yaxis=ya,
+            if yl.type == "log":
+                ys = ys[ys > 0]
+                if len(ys):
+                    lo_e, hi_e = math.log10(float(ys.min())), math.log10(float(ys.max()))
+                    pad = (hi_e - lo_e) or 1.0
+                    yl.range = [lo_e - 0.06 * pad, hi_e + 0.1 * pad]
+                else:
+                    yl.range = [0.0, 1.0]
+                cursor_yr = [10.0 ** yl.range[0], 10.0 ** yl.range[1]]
+            else:
+                lo, hi = (float(ys.min()), float(ys.max())) if len(ys) else (0.0, 1.0)
+                pad = (hi - lo) or max(abs(hi), 1.0)
+                yl.range = [lo - 0.06 * pad, hi + 0.1 * pad]
+                cursor_yr = list(yl.range)
+        else:
+            cursor_yr = ([10.0 ** yl.range[0], 10.0 ** yl.range[1]]
+                         if yl.type == "log" else list(yl.range))
+        fig.add_trace(go.Scatter(x=[x_hi, x_hi], y=cursor_yr, mode="lines", xaxis=xa, yaxis=ya,
                                  line=dict(color=NEUTRAL_LINE, width=1.5, dash="dot"), hoverinfo="skip",
                                  showlegend=False, name="time cursor"))
-        cursors.append((len(fig.data) - 1, list(yl.range)))
+        cursors.append((len(fig.data) - 1, cursor_yr))
 
     frames = []
     for k, v in enumerate(values):
@@ -247,7 +267,9 @@ def _shade_burn(fig, r):
                   annotation_text="valves open", annotation_position="top left",
                   annotation_font=dict(size=12, color=NEUTRAL_LINE))
     if fig.layout.yaxis.range is None:
-        ys = [float(y) for tr in fig.data if getattr(tr, "y", None) is not None for y in tr.y if y is not None]
+        ys = [float(y) for tr in fig.data if getattr(tr, "y", None) is not None
+              for y in tr.y if y is not None and math.isfinite(float(y))]
+        ys.extend(_horizontal_limits(fig, "y"))
         if ys:
             lo, hi = min(ys), max(ys)
             span = (hi - lo) or max(abs(hi), 1.0)
@@ -593,10 +615,12 @@ def power_balance_history(r):
                                             "<extra>Power delivered to pumps</extra>")), 1, 1)
     p_hi = max(float(np.max(w_pump)) if w_pump.size else 0.0, float(np.max(w_del)) if w_del.size else 0.0)
     if gg:
-        fig.add_trace(go.Scatter(x=r.t, y=r.mdot_gg, name="Gas-generator flow",
+        mgg_plot = [float(v) if np.isfinite(v) else None for v in r.mdot_gg]
+        gg_vals = [v for v in mgg_plot if v is not None]
+        fig.add_trace(go.Scatter(x=r.t, y=mgg_plot, name="Gas-generator flow",
                                  line=dict(color="#8e44ad", width=2.5),
                                  hovertemplate="%{y:.2f} kg/s<extra>Gas-generator flow</extra>"), 1, 2)
-        gg_hi = float(np.max(r.mdot_gg)) if len(r.mdot_gg) else 1.0
+        gg_hi = max(gg_vals) if gg_vals else 1.0
         fig.update_yaxes(title_text="Mass flow (kg/s)", range=[0.0, max(gg_hi, 0.05) * 1.42], row=1, col=2)
     else:
         b = r.mdot_out > 0
@@ -799,10 +823,11 @@ def inv_channels_figure(d):
 def inv_expansion_figure(d):
     """Specific impulse and thrust vs. expansion ratio across five altitudes."""
     fig = _sub(1, 2, ("Specific impulse", "Thrust"), horizontal_spacing=0.12)
-    alts = list(dict.fromkeys(r["alt"] for r in d["rows"]))
-    best = d["best"]
+    rows = (d or {}).get("rows", []) if isinstance(d, dict) else (d or [])
+    alts = list(dict.fromkeys(r["alt"] for r in rows))
+    best = d.get("best", {}) if isinstance(d, dict) else {}
     for i, a in enumerate(alts):
-        rr = [r for r in d["rows"] if r["alt"] == a]
+        rr = [r for r in rows if r["alt"] == a]
         c = COLORS[i % len(COLORS)]
         regs = [r["regime"] for r in rr]
         fig.add_trace(go.Scatter(
@@ -825,7 +850,7 @@ def inv_expansion_figure(d):
         x=[None], y=[None], mode="markers", marker=dict(symbol="x", size=8, color=NEUTRAL_LINE),
         legendgroup="separation_risk", name="✕ = flow separation risk (p_e < 0.4 p_a)"), 1, 1)
     fig.update_xaxes(type="log", title_text="Expansion ratio Ae/At")
-    finite_isps = [r["isp"] for r in d["rows"] if r.get("isp") is not None and math.isfinite(r["isp"])]
+    finite_isps = [r["isp"] for r in rows if r.get("isp") is not None and math.isfinite(r["isp"])]
     if finite_isps:
         isp_lo, isp_hi = min(finite_isps), max(finite_isps)
         pad = 0.08 * ((isp_hi - isp_lo) or 1.0)
@@ -833,8 +858,11 @@ def inv_expansion_figure(d):
         fig.update_yaxes(title_text="Isp (s)", range=[y0, isp_hi + pad], row=1, col=1)
     else:
         fig.update_yaxes(title_text="Isp (s)", row=1, col=1)
-    max_thrust = max(r["thrust_kN"] for r in d["rows"])
-    fig.update_yaxes(title_text="Thrust (kN)", range=[0.0, max_thrust * 1.15], row=1, col=2)
+    finite_thrust = [r["thrust_kN"] for r in rows if r.get("thrust_kN") is not None and math.isfinite(r["thrust_kN"])]
+    if finite_thrust:
+        fig.update_yaxes(title_text="Thrust (kN)", range=[0.0, max(finite_thrust) * 1.15], row=1, col=2)
+    else:
+        fig.update_yaxes(title_text="Thrust (kN)", row=1, col=2)
     fig.update_layout(title="Specific impulse and thrust vs. expansion ratio and altitude", height=430,
                       hovermode="closest", margin=dict(l=60, r=30, t=124, b=50),
                       legend=dict(orientation="h", x=0.0, y=1.12, xanchor="left", yanchor="bottom",
@@ -845,9 +873,15 @@ def inv_expansion_figure(d):
 def inv_lstar_figure(rows):
     """Chamber start-up rise time vs. characteristic length L* against first-order filling theory."""
     fig = go.Figure()
+    if not rows:
+        fig.add_annotation(text="No observations available.", xref="paper", yref="paper", x=0.5, y=0.5, showarrow=False)
+        fig.update_layout(title="Chamber start-up time vs. characteristic length L*", height=370,
+                          margin=dict(l=60, r=30, t=88, b=50),
+                          xaxis_title="Characteristic length L* (m)", yaxis_title="Time (ms)")
+        return fig
     x = [r["L_star"] for r in rows]
-    ratios = [r["t90_ms"] / r["t90_theory_ms"] for r in rows]
-    mean_r = sum(ratios) / len(ratios)
+    ratios = [r["t90_ms"] / r["t90_theory_ms"] for r in rows if r.get("t90_theory_ms")]
+    mean_r = (sum(ratios) / len(ratios)) if ratios else 1.0
     fig.add_trace(go.Scatter(
         x=x, y=[r["t90_ms"] for r in rows], name="Simulated rise time",
         mode="lines+markers", line=dict(color=COLORS[0], width=3),

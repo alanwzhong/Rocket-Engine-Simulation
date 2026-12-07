@@ -107,11 +107,22 @@ def steady_row(cfg: FullEngineConfig) -> dict:
 
 def transient_row(cfg: FullEngineConfig) -> dict:
     res = simulate_engine(cfg, n_out=250)
+    burn = res.full_burn()
     k = res.steady_index()
-    p_ss = res.p_c[k]
-    hit = np.where((res.t >= cfg.valve_open_time) & (res.p_c >= 0.9 * p_ss))[0]
     used = res.total_propellant()
-    return {"Rise time to 90% p_c [ms]": 1000 * float(res.t[hit[0]] - cfg.valve_open_time) if hit.size else math.nan,
+    rise_ms = math.nan
+    if burn.any() and res.thrust[k] > 0.0 and res.mdot_in[k] > 1e-9:
+        k_ref = k
+        if cfg.throttle_time is not None:
+            pre = np.where((res.t < cfg.throttle_time) & burn)[0]
+            if pre.size:
+                k_ref = int(pre[-1])
+        p_ref = res.p_c[k_ref]
+        if p_ref > cfg.ambient_pressure * 1.02:
+            hit = np.where((res.t >= cfg.valve_open_time) & (res.p_c >= 0.9 * p_ref))[0]
+            if hit.size:
+                rise_ms = 1000 * float(res.t[hit[0]] - cfg.valve_open_time)
+    return {"Rise time to 90% p_c [ms]": rise_ms,
             "Total impulse [kN·s]": res.total_impulse / 1e3,
             "Average Isp over the run [s]": res.total_impulse / (used * G0) if used > 0 else math.nan}
 

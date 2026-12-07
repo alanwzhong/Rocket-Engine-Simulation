@@ -7,12 +7,14 @@ Mission mode. Each mission:
 """
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field, replace
 from typing import Callable
 import numpy as np
 
 from core.gas import G0, GASES, RP1_PRODUCTS
 from core.nozzle import solve_nozzle, critical_back_pressure_ratios
+from game.assembly import parts_choices
 
 _trapz = getattr(np, "trapezoid", None) or np.trapz  # numpy 1.x / 2.x compatible
 
@@ -23,6 +25,7 @@ class Objective:
     target: str      # requirement, as text
     actual: str      # what the run did, as text
     ok: bool
+    why: str = ""    # optional: why it passed or failed (the Flight Missions explain every objective)
 
 
 @dataclass
@@ -45,6 +48,8 @@ class Mission:
     kind: str = "basic"          # "basic" -> SimResult, "full" -> FullEngineResult
     solution: dict = field(default_factory=dict)   # one known passing set of player choices (used by tests)
     goals: list = field(default_factory=list)      # objectives shown BEFORE an attempt (plain language)
+    build: str = "sliders"       # "sliders": the lab controls · "parts": fit shelf parts on the assembly workbench
+    parts: dict = field(default_factory=dict)      # "parts" missions: one known passing build {slot: variant}
 
 
 def _finish(objs, score, score_text, tips):
@@ -53,10 +58,14 @@ def _finish(objs, score, score_text, tips):
 
 
 def _ge(name, value, limit, unit, fmt="{:.1f}"):
+    if not math.isfinite(value):
+        return Objective(name, f"≥ {fmt.format(limit)} {unit}", "Unavailable", False)
     return Objective(name, f"≥ {fmt.format(limit)} {unit}", f"{fmt.format(value)} {unit}", value >= limit)
 
 
 def _le(name, value, limit, unit, fmt="{:.1f}"):
+    if not math.isfinite(value):
+        return Objective(name, f"≤ {fmt.format(limit)} {unit}", "Unavailable", False)
     return Objective(name, f"≤ {fmt.format(limit)} {unit}", f"{fmt.format(value)} {unit}", value <= limit)
 
 
@@ -85,8 +94,15 @@ RUNNING_FULL = ("Ideally", "Over-expanded", "Under-expanded")
 
 
 # ---------------------------------------------------------------- basic-lab missions
+def _no_steady_run():
+    return _finish([Objective("Steady burn measured", "samples in the steady burn window", "Unavailable", False)],
+                   0.0, "No steady burn was measured.", ["Run long enough to sample the second half of the burn."])
+
+
 def _eval_booster(res):
     w = steady_window(res)
+    if not w.any():
+        return _no_steady_run()
     k = int(np.where(w)[0][-1])
     F, isp = float(res.thrust[w].mean()), float(res.isp[w].mean())
     isp_id = ideal_isp(res, k) or isp
@@ -96,7 +112,7 @@ def _eval_booster(res):
         _le("Peak chamber pressure", res.p_c.max() / 1e5, 60.0, "bar"),
         Objective("Supersonic nozzle exit", "no shock inside, throat choked", res.regime[k],
                   res.regime[k].startswith(RUNNING_FULL)),
-        _ge("No flow separation (pe / pa)", res.pe[k] / pa, 0.40, "", "{:.2f}"),
+        _ge("No flow separation (pe / pa)", res.pe[k] / pa if pa > 0 else math.nan, 0.40, "", "{:.2f}"),
     ]
     eta = isp / isp_id if isp_id > 0 else 0.0          # no flow -> no Isp (objectives fail anyway)
     return _finish(objs, 100 * eta, f"Isp {isp:.1f} s ÷ ideally-expanded Isp {isp_id:.1f} s = {100*eta:.1f}%",
@@ -128,6 +144,8 @@ def _eval_rcs(res):
 def _eval_startup(res):
     c = res.config
     w = steady_window(res)
+    if not w.any():
+        return _no_steady_run()
     p_ss = float(res.p_c[w].mean())
     reached = np.where((res.t >= c.valve_open_time) & (res.p_c >= 0.9 * p_ss))[0]
     t_rise = float(res.t[reached[0]] - c.valve_open_time) if reached.size else float("inf")
@@ -150,12 +168,15 @@ def _full_limits(res):
     """Hardware-limit objectives shared by the full-engine missions."""
     c = res.config
     k = res.steady_index()
-    burn = res.full_burn()
-    twg = float(res.T_wg_max[burn].max()) if burn.any() else float("inf")
-    dp_frac = min(res.dp_inj_fuel[k], res.dp_inj_ox[k]) / max(res.p_c[k], 1.0)
+    burn = res.full_burn() & (res.mdot_f > 1e-6) & (res.mdot_ox > 1e-6)
+    has_burn = bool(burn.any())
+    twg = float(res.T_wg_max[burn].max()) if has_burn else float("inf")
+    t_fuel = float(res.T_fuel_inj[burn].max()) if has_burn else float("inf")
+    dp_frac = (float(np.min(np.minimum(res.dp_inj_fuel[burn], res.dp_inj_ox[burn]) / np.maximum(res.p_c[burn], 1.0)))
+               if has_burn else math.nan)
     objs = [
         _le("Hottest wall temperature", twg, c.jacket.T_wall_limit, "K", "{:.0f}"),
-        _le("Fuel temperature leaving the jacket", float(res.T_fuel_inj[k]), c.propellant.fuel.T_limit, "K", "{:.0f}"),
+        _le("Fuel temperature leaving the jacket", t_fuel, c.propellant.fuel.T_limit, "K", "{:.0f}"),
         _ge("Injector pressure drop ÷ chamber pressure", 100 * dp_frac, 15.0, "%"),
         Objective("Tanks last the whole burn", "no tank runs dry",
                   "ran dry" if any("ran dry" in w for w in res.warnings) else "ok",
@@ -168,6 +189,12 @@ def _full_limits(res):
 def _eval_mixture(res):
     c = res.config
     k = res.steady_index()
+    of_in = float(res.of_in[k])
+    if not math.isfinite(of_in) or of_in <= 0:
+        objs = [_ge("Isp ÷ best possible Isp", math.nan, 98.5, "%"),
+                _ge("Thrust", res.thrust[k] / 1e3, 15.0, "kN")] + _full_limits(res)
+        return _finish(objs, 0.0, "Mixture ratio unavailable without fuel and oxygen flow.",
+                       ["Check that both propellants are reaching the chamber."])
     prop = c.propellant
     ofs = np.linspace(prop.of_min, prop.of_max, 80)
     isps = [solve_nozzle(res.p_c[k], prop.flame_temperature(o), res.pa[k], prop.products(o), c.nozzle).isp
@@ -175,10 +202,13 @@ def _eval_mixture(res):
     best, of_best = max(isps), float(ofs[int(np.argmax(isps))])
     isp, F = float(res.isp[k]), float(res.thrust[k])
     eta = isp / best if best > 0 else 0.0
-    objs = [_ge("Isp ÷ best possible Isp", 100 * eta, 98.5, "%"), _ge("Thrust", F / 1e3, 15.0, "kN")] + _full_limits(res)
-    rich = "too fuel-rich (O/F too low)" if res.of_in[k] < of_best else "too oxidizer-rich (O/F too high)"
+    objs = [_ge("Isp ÷ best possible Isp", 100 * eta, 98.5, "%"),
+            _ge("Thrust", F / 1e3, 15.0, "kN")] + _full_limits(res)
+    rich = "too fuel-rich (O/F too low)" if of_in < of_best else "too oxidizer-rich (O/F too high)"
+    score_text = (f"Isp {isp:.1f} s at O/F {of_in:.2f} ÷ best {best:.1f} s "
+                  f"(at O/F ≈ {of_best:.2f}) = {100*eta:.1f}%")
     return _finish(objs, 100 * eta,
-                   f"Isp {isp:.1f} s at O/F {res.of_in[k]:.2f} ÷ best {best:.1f} s (at O/F ≈ {of_best:.2f}) = {100*eta:.1f}%",
+                   score_text,
                    [f"The engine is running {rich}. See the mixture-ratio performance map below.",
                     "Closing the LOX mixing valve lowers O/F; it also lowers total flow, chamber pressure and thrust.",
                     "A leaner (higher O/F) flame is hotter, so the wall and the fuel in the jacket run hotter too."])
@@ -206,7 +236,6 @@ CLIMB_ISP = 304.0
 
 
 def _eval_climb(res):
-    c = res.config
     burn = np.where(res.full_burn())[0]
     if burn.size == 0:
         burn = np.array([res.steady_index()])
@@ -291,27 +320,92 @@ IMPOSSIBLE_THRUST, IMPOSSIBLE_ISP = 26.0, 302.0
 
 def _eval_impossible(res):
     burn = np.where(res.full_burn())[0]
-    if burn.size == 0:
-        burn = np.array([res.steady_index()])
+    power_ok = (res.config.turbopump.cycle == "gas_generator" and bool(burn.size)
+                and np.isfinite(res.mdot_gg[burn]).all())
     used = res.total_propellant()
-    isp_sys = res.total_impulse / (used * G0) if used > 0 else 0.0
-    k0 = int(burn[0])
-    sep = float(np.min(res.pe[burn] / np.maximum(res.pa[burn], 1.0)))
-    full = all(res.regime[i].startswith(RUNNING_FULL) for i in burn)
+    isp_sys = res.total_impulse / (used * G0) if power_ok and used > 0 else math.nan
+    if burn.size:
+        thrust_lo = float(res.thrust[int(burn[0])] / 1e3)
+        sep = float(np.min(res.pe[burn] / np.maximum(res.pa[burn], 1.0)))
+        full = all(res.regime[i].startswith(RUNNING_FULL) for i in burn)
+    else:
+        thrust_lo, sep, full = 0.0, 0.0, False
     objs = [
-        _ge("Thrust at lift-off", res.thrust[k0] / 1e3, IMPOSSIBLE_THRUST, "kN"),
+        _ge("Thrust at lift-off", thrust_lo, IMPOSSIBLE_THRUST, "kN"),
         _ge("Average SYSTEM Isp over the climb (incl. gas-generator propellant)", isp_sys, IMPOSSIBLE_ISP, "s"),
         _ge("No flow separation at any altitude (lowest pe / pa)", sep, 0.40, "", "{:.2f}"),
         Objective("Nozzle flowing full all the way up", "supersonic exit, no internal shock",
                   "yes" if full else "no", full),
+        Objective("Gas-generator power balance", "turbine can drive the pumps throughout the burn",
+                  "Closes" if power_ok else "Cannot verify a feasible cycle", bool(power_ok)),
     ] + _full_limits(res)[:4]
-    return _finish(objs, max(0.0, min(100.0, 100 * (isp_sys - 295.0) / (IMPOSSIBLE_ISP + 3.0 - 295.0))),
-                   f"System Isp {isp_sys:.1f} s on a scale from 295 s (0) to {IMPOSSIBLE_ISP + 3:.0f} s (100)",
+    if math.isfinite(isp_sys):
+        score = max(0.0, min(100.0, 100 * (isp_sys - 295.0) / (IMPOSSIBLE_ISP + 3.0 - 295.0)))
+        score_text = f"System Isp {isp_sys:.1f} s on a scale from 295 s (0) to {IMPOSSIBLE_ISP + 3:.0f} s (100)"
+    else:
+        score, score_text = 0.0, "System Isp requires a feasible gas-generator burn."
+    return _finish(objs, score, score_text,
                    ["Lift-off thrust ≈ Cf·p_c·A_t: a bigger throat with higher pump pressures gives more thrust.",
                     "Average Isp over a climb wants a bigger nozzle, but the sea-level exit pressure must stay above "
                     "0.4 atm.",
                     "The gas generator dumps propellant. Every kg it saves raises system Isp: what makes each kg of "
                     "turbine gas do more work?"])
+
+
+SPARE_THRUST, SPARE_ISP, SPARE_TOP = 21.0, 293.0, 296.0
+
+
+def _turbine_objective(res, burn):
+    """Does a turbine carry the pumps for the whole burn? (No turbine fitted fails it.)"""
+    c = res.config
+    cycle = c.turbopump.cycle
+    if cycle == "none" or burn.size == 0:
+        return Objective("A turbine drives the pumps for the whole burn", "turbopump fitted, power balance closes",
+                         "No turbine fitted" if cycle == "none" else "No burn", False)
+    if cycle == "gas_generator":
+        ok = bool(np.isfinite(res.mdot_gg[burn]).all())
+        return Objective("A turbine drives the pumps for the whole burn", "turbopump fitted, power balance closes",
+                         "Gas generator closes the balance" if ok else "Gas generator cannot supply the power", ok)
+    delivered = c.turbopump.mechanical_efficiency * res.turbine_power[burn]
+    margin = float(np.min(delivered - res.pump_power[burn])) / 1e3
+    return Objective("A turbine drives the pumps for the whole burn", "turbine power ≥ pump power",
+                     f"{margin:+.1f} kW at the worst moment", margin >= 0.0)
+
+
+def _eval_spare_parts(res):
+    burn = np.where(res.full_burn())[0]
+    turbine = _turbine_objective(res, burn)
+    used = res.total_propellant()
+    gg_failed = res.config.turbopump.cycle == "gas_generator" and not turbine.ok   # no defined GG flow
+    isp_sys = res.total_impulse / (used * G0) if not gg_failed and used > 0 else math.nan
+    if burn.size:
+        thrust_lo = float(res.thrust[int(burn[0])] / 1e3)
+        sep = float(np.min(res.pe[burn] / np.maximum(res.pa[burn], 1.0)))
+        full = all(res.regime[i].startswith(RUNNING_FULL) for i in burn)
+    else:
+        thrust_lo, sep, full = 0.0, 0.0, False
+    objs = [
+        _ge("Thrust at lift-off", thrust_lo, SPARE_THRUST, "kN"),
+        _ge("Average SYSTEM Isp over the climb (incl. gas-generator propellant)", isp_sys, SPARE_ISP, "s"),
+        _ge("No flow separation at any altitude (lowest pe / pa)", sep, 0.40, "", "{:.2f}"),
+        Objective("Nozzle flowing full all the way up", "supersonic exit, no internal shock",
+                  "yes" if full else "no", full),
+        turbine,
+    ] + _full_limits(res)[:4]
+    if math.isfinite(isp_sys):
+        score = max(0.0, min(100.0, 50 + 50 * (isp_sys - SPARE_ISP) / (SPARE_TOP - SPARE_ISP)))
+        score_text = (f"50 + 50 × (system Isp {isp_sys:.1f} s − {SPARE_ISP:.0f} s) ÷ {SPARE_TOP - SPARE_ISP:.0f} s "
+                      "(capped at 100)")
+    else:
+        score, score_text = 0.0, "System Isp needs a gas generator that can drive the pumps."
+    return _finish(objs, score, score_text,
+                   ["Read each objective that failed and ask which slot decides it: the nozzle sets separation and "
+                    "the Isp up high, the jacket sets the wall, the turbopump sets the power balance, the valves set "
+                    "the thrust and the mixture.",
+                    "An expander turbine runs on fuel heated in the cooling jacket: the hotter the fuel, the more "
+                    "power, but methane breaks down above 500 K.",
+                    "A valve kit sets thrust and mixture together, and a hotter mixture is harder on the wall and on "
+                    "the fuel in the jacket."])
 
 
 MISSIONS = {
@@ -361,7 +455,7 @@ MISSIONS = {
         "this engine can reach, keep at least 15 kN of thrust, and respect every hardware limit. "
         "**You control:** the two mixing valves (and anything else that is not locked).",
         locked={"propellant": "LOX / Methane", "ambient_pressure": 101325.0, "cooling": "regen",
-                "p_fuel_supply": 60e5, "p_ox_supply": 85e5,
+                "material": "Copper alloy (CuCrZr)", "p_fuel_supply": 60e5, "p_ox_supply": 85e5,
                 "valve_open_time": 0.05, "valve_close_time": 1.5, "t_end": 1.9},
         evaluate=_eval_mixture, kind="full",
         hints=["Watch the blue 'Predicted steady point' box under the valve sliders as you move them.",
@@ -389,7 +483,7 @@ MISSIONS = {
         f"{CLIMB_ISP:.0f} s of Isp over the climb, gives at least 17 kN at lift-off, and never lets the flow separate. "
         "**You control:** the nozzle (expansion ratio, throat) and anything else that is not locked.",
         locked={"propellant": "LOX / Methane", "climb": (0.0, 25_000.0), "cooling": "regen",
-                "valve_open_time": 0.05, "valve_close_time": 4.05, "t_end": 4.5},
+                "valve_open_time": 0.05, "valve_close_time": 4.05, "valve_ramp": 0.05, "t_end": 4.5},
         evaluate=_eval_climb, kind="full",
         hints=["Watch the regime change during the burn: over-expanded at lift-off, ideally expanded part-way up, "
                "under-expanded at the top.",
@@ -403,7 +497,8 @@ MISSIONS = {
         f"{EXPANDER_THRUST:.0f} kN of thrust, make the turbine supply all the pump power for the whole burn, and keep "
         "the copper wall and the methane under their limits. **You control:** pumps, turbine, valves, chamber, "
         "nozzle and cooling channels.",
-        locked={"propellant": "LOX / Methane", "ambient_pressure": 101325.0, "cooling": "regen", "cycle": "expander",
+        locked={"propellant": "LOX / Methane", "ambient_pressure": 101325.0, "cooling": "regen",
+                "material": "Copper alloy (CuCrZr)", "cycle": "expander",
                 "valve_open_time": 0.05, "valve_close_time": 1.5, "t_end": 1.9},
         evaluate=_eval_expander, kind="full",
         hints=["Watch the 'turbine vs pumps' numbers in the live preview as you move sliders.",
@@ -424,14 +519,36 @@ MISSIONS = {
         solution={"film_fraction": 0.15, "wall_thickness": 0.0006},
         goals=[f"Thrust ≥ {KEROSENE_THRUST} kN", f"Isp ≥ {KEROSENE_ISP} s", "Wall ≤ 800 K",
                "Kerosene ≤ 560 K (coking)", "Injector Δp ≥ 15% of p_c"]),
+    "spare_parts": Mission(
+        "spare_parts", "9 · Spare Parts (Assembly Workbench)",
+        f"The flight engine's parts are on back-order, so the backup booster is built from the shelf: four nozzles, "
+        f"four chamber liners, three turbopumps and four valve kits. Fit one part to each of the four slots. The "
+        f"engine fires for 3 s while the vehicle climbs from sea level to 20 km, and must lift off with at least "
+        f"{SPARE_THRUST:.0f} kN and average {SPARE_ISP:.0f} s of SYSTEM Isp (counting any gas-generator propellant), "
+        "with a turbine driving the pumps, no flow separation and every hardware limit respected. "
+        "**You control:** only which parts you fit. No sliders: the pumps (90 bar fuel, 80 bar LOX), throat and "
+        "propellant are fixed.",
+        locked={"propellant": "LOX / Methane", "climb": (0.0, 20_000.0), "material": "Copper alloy (CuCrZr)",
+                "p_fuel_supply": 90e5, "p_ox_supply": 80e5,
+                "valve_open_time": 0.05, "valve_close_time": 3.05, "valve_ramp": 0.05, "t_end": 3.4},
+        evaluate=_eval_spare_parts, kind="full", build="parts",
+        hints=["Each wrong part fails a different objective: read which one failed before you swap anything.",
+               "The engine starts in thick air and finishes in near-vacuum: no single nozzle is perfect, but one "
+               "is good enough for both."],
+        parts={"nozzle_flange": "nz_bal", "chamber_wall": "cj_deep", "pump_bay": "tp_gg",
+               "injector_head": "vi_rich"},
+        goals=[f"Lift-off thrust ≥ {SPARE_THRUST:.0f} kN",
+               f"Average system Isp over the 0 → 20 km climb ≥ {SPARE_ISP:.0f} s",
+               "A turbine drives the pumps for the whole burn", "No flow separation at any altitude",
+               "Wall, fuel, injector and tank limits respected", "One part in every slot"]),
     "impossible": Mission(
-        "impossible", "9 · The Impossible Engine",
+        "impossible", "10 · The Impossible Engine",
         f"The flight engine: gas-generator cycle, lift-off from the pad and a 4 s climb to 30 km. It must lift off with "
         f"at least {IMPOSSIBLE_THRUST:.0f} kN and average {IMPOSSIBLE_ISP:.0f} s of SYSTEM Isp (counting the dumped "
         "gas-generator propellant), with no flow separation and every hardware limit respected. "
         "**You control:** everything that is not locked.",
         locked={"propellant": "LOX / Methane", "climb": (0.0, 30_000.0), "cooling": "regen", "cycle": "gas_generator",
-                "valve_open_time": 0.05, "valve_close_time": 4.05, "t_end": 4.5},
+                "valve_open_time": 0.05, "valve_close_time": 4.05, "valve_ramp": 0.05, "t_end": 4.5},
         evaluate=_eval_impossible, kind="full",
         hints=["Every objective you have met in earlier chapters matters at once here.",
                "Use Sweep Mode to explore one variable at a time before you attempt it."],
@@ -439,7 +556,24 @@ MISSIONS = {
                   "pressure_ratio": 30.0, "turbine_inlet_temperature": 1000.0},
         goals=[f"Lift-off thrust ≥ {IMPOSSIBLE_THRUST:.0f} kN",
                f"Average system Isp over the 0 → 30 km climb ≥ {IMPOSSIBLE_ISP:.0f} s",
-               "No flow separation at any altitude", "Wall, fuel, injector and tank limits respected"]),
+               "No flow separation at any altitude", "Gas-generator turbine can power the pumps",
+               "Wall, fuel, injector and tank limits respected"]),
+}
+
+for _m in MISSIONS.values():          # a parts mission's choices are whatever its known build sets
+    if _m.build == "parts":
+        _m.solution = parts_choices(_m.parts)
+
+
+# ---------------------------------------------------------------- targets shown on the 3-D player's gauges
+# gauge key -> (kind, value in the gauge's display unit); the same numbers the objectives above check
+GAUGE_TARGETS = {
+    "booster": {"thrust": ("min", 15.0), "p_c": ("max", 60.0)},
+    "cooling": {"thrust": ("min", 25.0)},
+    "expander": {"thrust": ("min", EXPANDER_THRUST)},
+    "kerosene": {"thrust": ("min", KEROSENE_THRUST), "isp": ("min", KEROSENE_ISP)},
+    "spare_parts": {"thrust": ("min", SPARE_THRUST)},
+    "impossible": {"thrust": ("min", IMPOSSIBLE_THRUST)},
 }
 
 
@@ -455,7 +589,7 @@ def mission_config(key, choices=None):
     The configuration the app would build for mission `key` at its default slider values, with `choices`
     (player settings) applied. Used by the tests and tools to replay missions exactly as the app runs them.
     Full-engine choices may also name nozzle, turbopump and jacket settings by their slider meaning:
-    throat_diameter, expansion_ratio, L_star, cycle, pressure_ratio, turbine_efficiency,
+    throat_diameter, expansion_ratio, half_angle_div_deg, L_star, cycle, pressure_ratio, turbine_efficiency,
     turbine_inlet_temperature, mechanical_efficiency, n_channels, channel_width, channel_height,
     wall_thickness, material.
     """
@@ -469,7 +603,8 @@ def mission_config(key, choices=None):
         from core.turbopump import Turbopump
         from core.cooling import CoolingJacket
         prop = PROPELLANTS[kw.pop("propellant", "LOX / Methane")]
-        geom = NozzleGeometry(kw.pop("throat_diameter", 0.062), kw.pop("expansion_ratio", 6.0))
+        geom = NozzleGeometry(kw.pop("throat_diameter", 0.062), kw.pop("expansion_ratio", 6.0),
+                              half_angle_div_deg=kw.pop("half_angle_div_deg", 15.0))
         kw.setdefault("chamber_volume", kw.pop("L_star", 1.1) * geom.At)
         cycle = kw.pop("cycle", "none")
         kw["turbopump"] = Turbopump(cycle, kw.pop("turbine_efficiency", 0.6),

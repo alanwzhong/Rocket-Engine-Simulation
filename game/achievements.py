@@ -39,15 +39,16 @@ def run_facts(res):
     """Numbers the run achievements look at, computed once per result."""
     c = res.config
     full = getattr(res, "kind", "") == "full"
+    fed = res.mdot_in > 1e-6
     if full:
         k = res.steady_index()
-        burn = res.full_burn() & (res.mdot_out > 0)
+        burn = res.full_burn() & (res.mdot_out > 0) & fed
     else:
         idx = np.where((res.t >= c.valve_open_time) & (res.t < c.valve_close_time))[0]
         k = int(idx[-1]) if idx.size else int(np.argmax(res.thrust))
-        burn = (res.t >= c.valve_open_time) & (res.t < c.valve_close_time) & (res.mdot_out > 0)
-    if not burn.any():
-        burn = res.mdot_out > 0
+        burn = (res.t >= c.valve_open_time) & (res.t < c.valve_close_time) & (res.mdot_out > 0) & fed
+    if not burn.any() and bool(fed.any()):
+        burn = (res.mdot_out > 0) & fed
     regimes = [res.regime[i] for i in np.where(burn)[0]]
     p_ss = float(res.p_c[k])
     hit = np.where((res.t >= c.valve_open_time) & (res.p_c >= 0.9 * p_ss))[0] if p_ss > 2e5 else np.array([])
@@ -61,11 +62,12 @@ def run_facts(res):
         impulse=float(res.total_impulse),
     )
     if full:
+        gg = res.mdot_gg[burn]
         f.update(wall_max=float(res.T_wg_max[burn].max()) if burn.any() else 0.0,
                  wall_limit=c.jacket.T_wall_limit, cycle=c.turbopump.cycle, propellant=c.propellant.name,
                  margin_min=float(np.min(c.turbopump.mechanical_efficiency * res.turbine_power[burn]
                                          - res.pump_power[burn])) if burn.any() else -1.0,
-                 gg=float(res.mdot_gg.max()))
+                 gg_worked=bool(gg.size and np.isfinite(gg).all() and np.any(gg > 0)))
     return f
 
 
@@ -105,20 +107,22 @@ ACHIEVEMENTS = [
                 lambda f: f["full"] and f["cfg"].cooling == "none" and f["wall_max"] >= 2500.0),
     Achievement("film_star", "🎬", "Film Star", "Used at least 10% film cooling with the wall under its limit.",
                 "Use ≥ 10% film cooling and keep the wall under its limit.", FREE,
-                lambda f: f["full"] and f["cfg"].film_fraction >= 0.10 and f["wall_max"] <= f["wall_limit"]),
+                lambda f: f["full"] and f["flowing"] and f["cfg"].film_fraction >= 0.10
+                and f["wall_max"] <= f["wall_limit"]),
     Achievement("turbine", "⚙️", "Spin It Up", "Drove the pumps with a gas-generator turbine.",
                 "Run the full engine with a gas-generator power cycle.", FREE,
-                lambda f: f["full"] and f["cycle"] == "gas_generator" and f["gg"] > 0),
+                lambda f: f["full"] and f["cycle"] == "gas_generator" and f["gg_worked"]),
     Achievement("closed_loop", "🔁", "Closed Loop", "Expander turbine carried the pumps for the whole burn.",
                 "Close the power balance with the expander cycle.", FREE,
-                lambda f: f["full"] and f["cycle"] == "expander" and f["margin_min"] >= 0.0
+                lambda f: f["full"] and f["flowing"] and f["cycle"] == "expander" and f["margin_min"] >= 0.0
                 and not any("not possible" in w for w in f["warnings"])),
     Achievement("high_flyer", "🚀", "High Flyer", "Fired the engine on a climb to 25 km or higher.",
                 "Run a climb that ends at 25 km or above.", FREE,
-                lambda f: bool(getattr(f["cfg"], "climb", None)) and f["cfg"].climb[1] >= 25_000.0),
+                lambda f: f["flowing"] and bool(getattr(f["cfg"], "climb", None)) and f["cfg"].climb[1] >= 25_000.0),
     Achievement("throttle", "🎚️", "Throttle Jockey", "Throttled the engine mid-burn.",
                 "Use the mid-burn valve event (Full Engine, Valves tab).", FREE,
-                lambda f: f["full"] and f["cfg"].throttle_time is not None),
+                lambda f: f["full"] and f["flowing"] and f["cfg"].throttle_time is not None
+                and f["cfg"].throttle_level < 1.0 - 1e-12),
     Achievement("empty", "⛽", "Running on Empty", "Ran a propellant tank dry.",
                 "Burn longer than your tanks can supply.", FREE,
                 lambda f: any("ran dry" in w for w in f["warnings"])),
@@ -134,7 +138,7 @@ ACHIEVEMENTS = [
     Achievement("perfectionist", "💯", "Perfectionist", "Scored 99 or more on a mission.",
                 "Score at least 99 / 100 on any mission.", MISSIONS),
     Achievement("chief", "🏆", "Chief Engineer", "Cleared the whole campaign.",
-                "Clear all nine chapters.", MISSIONS),
+                "Clear all ten chapters.", MISSIONS),
     # ---- Investigations Lab quizzes
     Achievement("quiz_first", "✏️", "First Answer", "Answered your first quiz question correctly.",
                 "Answer any Investigations quiz question correctly.", QUIZ),

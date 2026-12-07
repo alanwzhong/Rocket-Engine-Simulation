@@ -244,3 +244,30 @@ def test_scene_player_has_a_light_version():
     fonts = set(re.findall(r'"font":\{[^}]*"color":"(#[0-9a-f]{6})"', light))
     assert fonts and not fonts & {"#e2e8f0", "#f8fafc", "#f1f5f9"}                 # no pale text on light bg
     assert "Plotly.animate('scene', null" not in light                              # still no autoplay
+
+
+def test_climb_log_axis_mixture_nan_empty_inv_and_picking_and_replay():
+    from viz import replay, workbench
+
+    res = simulate_engine(_short_cfg(climb=(0.0, 20_000.0)))
+    fc = plots.add_playback(plots.climb_history(res), [0.1, 0.2])
+    assert fc.layout.yaxis2.type == "log"
+    assert fc.layout.yaxis2.range[0] < 0 and fc.layout.yaxis2.range[1] < 2
+    cursor = next(tr for tr in fc.data if tr.name == "time cursor" and tr.yaxis == "y2")
+    assert all(v > 0 for v in cursor.y)
+
+    mr = next(fig for name, fig, _ in plots.engine_tabs(res) if name == "Mixture ratio")
+    assert all(math.isfinite(v) for v in mr.layout.yaxis.range)
+
+    assert len(plots.inv_expansion_figure([]).data) >= 1
+    assert len(plots.inv_lstar_figure([]).layout.annotations) >= 1
+
+    sc = scene3d.build_scene(res, n_frames=6)
+    by_name = {tr.name: tr for tr in sc.data if tr.name}
+    for part in ("Wall", "Injector", "Exhaust", "Pumps", "Valves"):
+        assert by_name[part].hoverinfo != "skip"
+
+    page = replay.replay_html(replay.replay_from_run(res), light=True)
+    assert "Math.max(0, Math.min(1, alt / 100e3))" in page and "Math.abs(R.t[j] - e.t)" in page
+    wb = workbench.workbench_html(light=False)
+    assert "pointercancel" in wb and "--accent-contrast" in wb

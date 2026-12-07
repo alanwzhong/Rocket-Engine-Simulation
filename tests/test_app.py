@@ -250,24 +250,25 @@ def test_basic_preview_is_labelled_adiabatic_with_wall_loss():
 
 
 def test_achievements_render_for_light_and_dark_themes():
-    import streamlit as st
-
-    for dark in (False, True):
-        theme = SimpleNamespace(type="dark" if dark else "light")
-        with patch.object(type(st.context), "theme", new_callable=PropertyMock, return_value=theme, create=True):
-            at = _open("Free Play · Basic Lab")
-            at.button(key="fp_go").click().run()
-            at.sidebar.button(key="nav_achievements").click().run()
-            _ok(at)
-            css = at.get("html")[0].body
-            cards = [m.value for m in at.markdown if "ach-card" in m.value]
-            assert any("ach-card unlocked" in c for c in cards)
-            assert any("ach-card locked" in c for c in cards)
-            assert all("#f0fdf4" not in c and "#f8fafc" not in c for c in cards)
-            assert ".ach-card.unlocked" in css and ".ach-card.locked" in css
-            assert "#f0fdf4" not in css and "#f8fafc" not in css
-            if dark:
-                assert "#161b26" in css and "#334155" in css and "#34d399" in css
+    for dark in (True, False):
+        at = _open("Free Play · Basic Lab")
+        at.button(key="fp_go").click().run()
+        if not dark:
+            at.button(key="top_theme").click().run()
+        at.sidebar.button(key="nav_achievements").click().run()
+        _ok(at)
+        assert at.session_state["light"] is (not dark)
+        css = at.get("html")[0].body
+        cards = [m.value for m in at.markdown if "ach-card" in m.value]
+        assert any("ach-card unlocked" in c for c in cards)
+        assert any("ach-card locked" in c for c in cards)
+        assert all("#f0fdf4" not in c and "#f8fafc" not in c for c in cards)
+        assert ".ach-card.unlocked" in css and ".ach-card.locked" in css
+        assert "#f0fdf4" not in css and "#f8fafc" not in css
+        if dark:
+            assert "#161b26" in css and "#334155" in css and "#34d399" in css
+        else:
+            assert "#161b26" not in css and "#0284c7" in css and "#15803d" in css and "#22c55e" in css
 
 
 def test_sweep_table_is_compact_and_aligned():
@@ -455,3 +456,14 @@ def test_theme_switch_reuses_3d_scene_geometry():
         at.button(key="top_theme").click().run()
         _ok(at)
         assert spy.call_count == 1
+
+
+def test_saved_run_label_is_escaped_and_ignite_clears_applied_banner():
+    at = _open("Free Play · Full Engine Lab")
+    at.button(key="fe_go").click().run()
+    at.text_input(key="fe_lbl1").set_value("<img src=x onerror=alert(1)>").run()
+    at.button(key="fe_save").click().run()
+    assert any("&lt;img src=x onerror=alert(1)&gt;" in m.value for m in at.markdown)
+    at.session_state["asm_applied"] = [("Expansion ratio", "6.0", "20.0")]
+    at.button(key="fe_go").click().run()
+    assert at.session_state["asm_applied"] is None

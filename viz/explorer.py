@@ -322,7 +322,6 @@ def diagram_pumps(res, k):
 
 def diagram_valves(res, k):
     """Pressure staircase: each element in a line takes its share of the pump pressure."""
-    from viz.plots import pressure_budget  # noqa: F401  (same numbers as the budget chart)
     c = res.config
     s = res.stroke[k]
     fuel, ox = c.propellant.fuel, c.propellant.ox
@@ -401,7 +400,7 @@ def diagram_jacket(res, k):
 
 
 def diagram_chamber(res, k):
-    c = res.config
+    """Explain chamber storage and show residence time when gas leaves the nozzle."""
     fig = _canvas("The chamber is a control volume that stores gas", xr=(0, 10), yr=(0, 5))
     _box(fig, 3.0, 1.0, 7.0, 4.0, "rgba(234,88,12,0.10)", "#c2410c", dash="dash")
     _text(fig, 5, 3.3, f"<b>m = {res.m_c[k]*1000:.1f} g</b>")
@@ -410,36 +409,50 @@ def diagram_chamber(res, k):
     _text(fig, 5, 1.35, "dU/dt = Ḣ_in − ṁ_out·h", size=12)
     _arrow(fig, 0.4, 2.5, 3.0, 2.5, f"ṁ_in {res.mdot_in[k]:.2f} kg/s", "#16a34a")
     _arrow(fig, 7.0, 2.5, 9.6, 2.5, f"ṁ_out {res.mdot_out[k]:.2f} kg/s", "#ef4444")
-    tau = res.m_c[k] / max(res.mdot_out[k], 1e-9)
-    _text(fig, 5, 0.45, f"Steady when ṁ_in = ṁ_out. Residence time m/ṁ ≈ {1000*tau:.1f} ms, so the chamber fills "
-                        "in milliseconds", size=11)
+    if res.mdot_out[k] > 0:
+        tau_ms = 1000 * res.m_c[k] / res.mdot_out[k]
+        note = f"Steady when ṁ_in = ṁ_out. Residence time m/ṁ ≈ {tau_ms:.1f} ms."
+    else:
+        note = "No flow through the nozzle. Residence time is unavailable."
+    _text(fig, 5, 0.45, note, size=11)
     _cv_label(fig, 5, 4.55, "transient")
     return fig
 
 
 def diagram_nozzle(res, k):
-    c = res.config
-    geom = c.nozzle
-    Lc = chamber_length(geom, c.chamber_volume)
+    """Show how the converging and diverging sections behave in the current flow regime."""
+    geom = res.config.nozzle
     x, r = engine_contour(geom, 160, 0.0)
     x, r = np.array(x) * 1000, np.array(r) * 1000
     fig = go.Figure()
     for sgn in (1, -1):
         fig.add_trace(go.Scatter(x=x, y=sgn * r, mode="lines", line=dict(color=COPPER, width=4), hoverinfo="skip",
                                  showlegend=False))
-    rt = geom.throat_diameter * 500
     xa, xb = x[0], x[-1]
     fig.add_vrect(x0=xa, x1=0, fillcolor="#3b82f6", opacity=0.08, line_width=0)
     fig.add_vrect(x0=0, x1=xb, fillcolor="#ef4444", opacity=0.08, line_width=0)
     ann = lambda xx, yy, txt, anchor="center": fig.add_annotation(x=xx, y=yy, text=txt, showarrow=False,
                                                                    xanchor=anchor, font=dict(size=12))
-    ann(xa, 0, "<b>converging</b><br>subsonic, M < 1<br>area ↓ → speed ↑", "right")
-    ann(0, r.max() * 1.45, "<b>throat</b>: M = 1 (choked)")
-    ann(xb * 0.62, -r.max() * 1.45, "<b>diverging</b>: supersonic, M > 1<br>area ↑ → speed ↑")
-    fig.add_annotation(x=xb, y=0, text=f"exit: M = {res.Me[k]:.2f}<br>p_e = {res.pe[k]/1e5:.2f} bar<br>"
-                                       f"p_a = {res.pa[k]/1e5:.2f} bar", showarrow=False, xanchor="left", xshift=8,
+    regime = res.regime[k]
+    if regime == "No flow":
+        ann(xa, 0, "<b>converging</b>", "right")
+        ann(0, r.max() * 1.45, "<b>throat</b> · no flow")
+        diverging, exit_text = "", "No flow at exit"
+    else:
+        ann(xa, 0, "<b>converging</b><br>subsonic, M < 1<br>area ↓ → speed ↑", "right")
+        if regime.startswith("Subsonic"):
+            throat, diverging = "subsonic, M < 1", "subsonic · flow slows"
+        elif regime.startswith("Normal shock"):
+            throat, diverging = "M = 1 (choked)", "normal shock · exit flow is subsonic"
+        else:
+            throat, diverging = "M = 1 (choked)", "supersonic, M > 1<br>area ↑ → speed ↑"
+        ann(0, r.max() * 1.45, f"<b>throat</b> · {throat}")
+        exit_text = f"exit: M = {res.Me[k]:.2f}<br>p_e = {res.pe[k]/1e5:.2f} bar"
+        _arrow(fig, xa * 0.9, 0, xb * 0.85, 0, "", "#94a3b8")
+    ann(xb * 0.62, -r.max() * 1.45, f"<b>diverging</b> {diverging}")
+    fig.add_annotation(x=xb, y=0, text=f"{exit_text}<br>p_a = {res.pa[k]/1e5:.2f} bar",
+                       showarrow=False, xanchor="left", xshift=8,
                        font=dict(size=12))
-    _arrow(fig, xa * 0.9, 0, xb * 0.85, 0, "", "#94a3b8")
     fig.update_layout(title="Why a converging–diverging nozzle accelerates gas past Mach 1", height=320,
                       hovermode=False, xaxis=dict(visible=False, range=[xa - 0.75 * (xb - xa), xb * 1.6]),
                       yaxis=dict(visible=False, range=[-r.max() * 1.8, r.max() * 1.8], scaleanchor="x"),
@@ -464,7 +477,8 @@ def diagram_turbopump(res, k):
     _text(fig, 6.4, 0.9, f"pumps need {Wp/1e3:.0f} kW", size=12)
     if tp.cycle == "gas_generator":
         _arrow(fig, 1.7, 4.8, 1.7, 3.4, "", "#ef4444")
-        _text(fig, 1.7, 4.85, f"gas-generator gas {tp.T_inlet:.0f} K · {res.mdot_gg[k]:.3f} kg/s", size=11)
+        gg_txt = f"{res.mdot_gg[k]:.3f} kg/s" if math.isfinite(res.mdot_gg[k]) else "cycle cannot close"
+        _text(fig, 1.7, 4.85, f"gas-generator gas {tp.T_inlet:.0f} K · {gg_txt}", size=11)
         _arrow(fig, 1.7, 1.6, 1.7, 0.4, "", "#94a3b8")
         _text(fig, 3.3, 0.35, "dumped overboard (lowers system Isp)", size=11)
     elif tp.cycle == "expander":
@@ -478,26 +492,28 @@ def diagram_turbopump(res, k):
 
 
 def diagram_exhaust(res, k):
+    """Compare plume shapes and highlight the actual supersonic expansion regime, if present."""
     pe, pa = res.pe[k], res.pa[k]
     fig = _canvas("Exit pressure vs outside pressure decides the plume shape", xr=(0, 12), yr=(0, 5))
     cases = [("over-expanded", "p_e < p_a", -0.4), ("ideally expanded", "p_e = p_a", 0.0),
              ("under-expanded", "p_e > p_a", 1.0)]
-    now = 0 if pa > 0 and pe < 0.98 * pa else (1 if pa > 0 and pe <= 1.02 * pa else 2)
+    regime = res.regime[k]
+    now = next((i for i, (name, _, _) in enumerate(cases) if regime.lower().startswith(name)), None)
     for i, (nm, rel, kf) in enumerate(cases):
         x0 = 0.6 + i * 4.0
         s = np.linspace(0, 1, 30)
         rp = 0.55 * (1 + 2 * kf * s) * (1 - s) ** 0.8
         on = i == now
         fig.add_trace(go.Scatter(x=np.r_[x0 + 0.6 + s * 2.6, (x0 + 0.6 + s * 2.6)[::-1]], y=np.r_[2.6 + rp, (2.6 - rp)[::-1]],
-                                 fill="toself", fillcolor="rgba(251,146,60,%.2f)" % (0.7 if on else 0.2),
+                                 fill="toself", fillcolor=f"rgba(251,146,60,{0.7 if on else 0.2:.2f})",
                                  line=dict(color=ORANGE if on else "#94a3b8", width=2 if on else 1), hoverinfo="skip",
                                  showlegend=False))
         fig.add_trace(go.Scatter(x=[x0, x0 + 0.6, x0 + 0.6, x0], y=[2.3, 2.05, 3.15, 2.9], fill="toself",
                                  fillcolor=COPPER, line=dict(color=COPPER), hoverinfo="skip", showlegend=False))
         _text(fig, x0 + 1.8, 4.2, ("<b>" + nm + "</b>") if on else nm, size=12)
         _text(fig, x0 + 1.8, 0.9, rel + ("  ← you are here" if on else ""), size=11)
-    _text(fig, 6, 0.3, f"now: p_e = {pe/1e5:.3f} bar, p_a = {pa/1e5:.3f} bar (p_e/p_a = {pe/max(pa, 1.0):.2f})"
-          if pa > 0 else f"vacuum: p_a = 0, the plume always billows out (p_e = {pe/1e5:.3f} bar)", size=12)
+    note = regime if now is None else f"{regime} · p_e = {pe/1e5:.3f} bar · p_a = {pa/1e5:.3f} bar"
+    _text(fig, 6, 0.3, note, size=12)
     return fig
 
 

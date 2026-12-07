@@ -117,9 +117,9 @@ def turbine_power(cfg, mf_main, mf_gg, mo_gg, T_fuel_out):
         return 0.0
     d = DRIVE_GASES[cfg.propellant.name]
     if tp.cycle == "gas_generator":
-        m = mf_gg + mo_gg
-        if not math.isfinite(m):
+        if not (math.isfinite(mf_gg) and math.isfinite(mo_gg)) or mf_gg <= 0.0 or mo_gg <= 0.0:
             return 0.0
+        m = mf_gg + mo_gg
         return m * turbine_specific_work(d["gg_cp"], d["gg_gamma"], tp.T_inlet, tp.pressure_ratio,
                                          tp.turbine_efficiency)
     # expander: only heated fuel can drive the turbine

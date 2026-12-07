@@ -83,7 +83,11 @@ def _mesh(X, Y, Z, intensity=None, color=None, **kw):
     if intensity is not None:
         m["intensity"] = _f32(intensity)
     else:
-        m.update(color=color, hoverinfo="skip")
+        m["color"] = color
+        if not kw.get("name"):
+            m["hoverinfo"] = "skip"
+        else:
+            m["hovertemplate"] = f"{kw['name']}<extra></extra>"
     m.update(kw)
     return go.Mesh3d(**m)
 
@@ -126,8 +130,14 @@ def _plume_xyz(x_exit, re, thrust_frac, pe, pa, supersonic, flowing, ns=18, nphi
     return X, Y, Z, np.outer(s, np.ones_like(ph))
 
 
-def build_scene(res, n_frames=N_FRAMES, height=900):
-    """Animated 3-D figure for a basic SimResult or a FullEngineResult."""
+def build_scene(res, n_frames=N_FRAMES, height=640, targets=None):
+    """
+    Animated 3-D figure for a basic SimResult or a FullEngineResult.
+
+    The gauges are not part of the figure: their per-frame values, statuses and histories travel in
+    fig.layout.meta["telemetry"], and player_html draws them as an HTML panel beside the model.
+    `targets`: mission targets for the gauges (game.missions.GAUGE_TARGETS[mission]).
+    """
     cfg = res.config
     full = getattr(res, "kind", "basic") == "full"
     geom = cfg.nozzle
@@ -227,7 +237,8 @@ def build_scene(res, n_frames=N_FRAMES, height=900):
         return _plume_xyz(x_exit, re, res.thrust[k] / F_max, res.pe[k], pa[k], res.Me[k] > 1.0, res.mdot_out[k] > 0)
     Xq, Yq, Zq, Sq = plume(k_show)
     add(_mesh(Xq, Yq, Zq, intensity=Sq, colorscale=PLUME, cmin=0, cmax=1, showscale=False,
-              opacity=0.55, hoverinfo="skip", name="Exhaust", lighting=dict(ambient=1.0, diffuse=0.0)), "plume")
+              opacity=0.55, hovertemplate="Exhaust plume<extra></extra>", name="Exhaust",
+              lighting=dict(ambient=1.0, diffuse=0.0)), "plume")
 
     # ---------------- feed system (symbolic) ----------------
     z_top = -x_inj
@@ -270,7 +281,8 @@ def build_scene(res, n_frames=N_FRAMES, height=900):
         label(0.0, up, z_pump, "pump", "top left"); label(0.0, dn, z_pump, "pump", "bottom left")
         label(0.0, up, z_valve, "valve", "top right"); label(0.0, dn, z_valve, "valve", "bottom right")
         add(go.Scatter3d(x=[0, 0], y=[a_t, -a_t], z=[z_pump, z_pump], mode="markers", name="Pumps",
-                         marker=dict(size=9, color="#94a3b8", symbol="circle"), hoverinfo="skip"))
+                         marker=dict(size=9, color="#94a3b8", symbol="circle"),
+                         hovertemplate="Pumps<extra></extra>"))
     elif cfg.feed_mode == "blowdown":
         tank_defs = [("gas", 0.0, 0.0, "#7fb3d5", res.p_t / max(float(res.p_t[0]), 1e-9), "gas tank (level = pressure)")]
         z_valve = z_top + 0.45 * gap
@@ -324,7 +336,8 @@ def build_scene(res, n_frames=N_FRAMES, height=900):
         add(go.Scatter3d(x=[v[0] for v in valve_pts], y=[v[1] for v in valve_pts], z=[v[2] for v in valve_pts],
                          mode="markers", name="Valves",
                          marker=dict(size=10, symbol="diamond", color=valve_colors(k_show),
-                                     line=dict(color="#222", width=1)), hoverinfo="skip"), "valves")
+                                     line=dict(color="#222", width=1)),
+                         hovertemplate="Valves<extra></extra>"), "valves")
 
     # component names under the engine (old -y is "down" once the scene is turned horizontal)
     x_conv = float(x[np.argmax(r < rc * 0.995)]) if np.any(r < rc * 0.995) else 0.5 * x_inj
@@ -390,7 +403,7 @@ def build_scene(res, n_frames=N_FRAMES, height=900):
             f"<b>① Injector face</b> (SSSF)<br>propellant enters the chamber and burns<br>{inflow}<br>{line(0)}",
             f"<b>② Combustion chamber</b> (transient control volume)<br>stores gas: fills at start-up, empties at "
             f"shutdown<br>gas stored {res.m_c[k]*1000:.1f} g · L* {cfg.chamber_volume/geom.At:.2f} m<br>{line(1)}",
-            f"<b>③ Throat</b> (narrowest point)<br>" + ("flow reaches Mach 1: choked<br>" if choked(k)
+            "<b>③ Throat</b> (narrowest point)<br>" + ("flow reaches Mach 1: choked<br>" if choked(k)
                                                        else "not choked<br>")
             + f"ṁ {res.mdot_out[k]:.2f} kg/s<br>{line(2)}",
             f"<b>④ Nozzle exit</b> (SSSF: expands the gas)<br>{exit_}",
@@ -444,7 +457,6 @@ def build_scene(res, n_frames=N_FRAMES, height=900):
                 out.append(f"<b>{'Fuel' if f_ else 'LOX'} mixing valve</b> (SSSF)<br>opening {100*opening:.0f}% · "
                            f"ṁ {(res.mdot_f if f_ else res.mdot_ox)[k]:.2f} kg/s")
             elif nm == "jacket":
-                js = res.jackets[k]
                 out.append(f"<b>Cooling jacket</b> (SSSF heat exchanger)<br>heat to fuel {res.Q_regen[k]/1e3:.0f} kW"
                            f"<br>fuel {cfg.propellant.fuel.T_tank:.0f} → {res.T_fuel_inj[k]:.0f} K · "
                            f"Δp {res.dp_jacket[k]/1e5:.1f} bar<br>hottest wall {res.T_wg_max[k]:.0f} K "
@@ -534,22 +546,6 @@ def build_scene(res, n_frames=N_FRAMES, height=900):
             parts.append("valve open" if cfg.valve_open_time <= res.t[k] < cfg.valve_close_time else "valve closed")
         return sep.join(parts)
 
-    # ---------------- gauges (animated with the scene) ----------------
-    gauges = _gauge_specs(res, full)
-    g_first = len(traces)
-    for n_g, gs in enumerate(gauges):
-        w = 1.0 / len(gauges)
-        traces.append(go.Indicator(
-            mode="gauge+number", value=gs["value"](k_show), domain=dict(x=[n_g * w + 0.02, (n_g + 1) * w - 0.02],
-                                                                        y=[0.0, 0.21]),
-            title=dict(text=gs["title"], font=dict(size=15, color="#e2e8f0")),
-            number=dict(font=dict(size=34, color="#f8fafc"), valueformat=gs["fmt"]),
-            gauge=dict(axis=dict(range=[0, gs["max"]], tickfont=dict(size=13, color="#cbd5e1"), nticks=4,
-                                 tickcolor="#64748b", tickwidth=1),
-                       bar=dict(color=gs["color"], thickness=0.3), bgcolor="#1e293b", borderwidth=0,
-                       threshold=dict(line=dict(color="#ef4444", width=3), thickness=0.8, value=gs["limit"])
-                       if gs.get("limit") else None)))
-
     frames = []
     live_values = {str(k): live_text(k) for k in idx}
     for n_f, k in enumerate(idx):
@@ -576,8 +572,6 @@ def build_scene(res, n_frames=N_FRAMES, height=900):
         data.append(go.Scatter3d(hovertext=station_cards(k))); tr.append(dyn["stations"])
         if "info" in dyn:
             data.append(go.Scatter3d(hovertext=info_cards(k))); tr.append(dyn["info"])
-        for n_g, gs in enumerate(gauges):
-            data.append(go.Indicator(value=gs["value"](k))); tr.append(g_first + n_g)
         frames.append(go.Frame(name=str(k), data=[_turn(d) for d in data], traces=tr))
 
     # ---------------- layout: engine lying horizontally, flow left -> right ----------------
@@ -592,14 +586,14 @@ def build_scene(res, n_frames=N_FRAMES, height=900):
     fig = go.Figure(data=traces, frames=frames)
     play = dict(frame=dict(duration=FRAME_MS, redraw=True), mode="immediate", transition=dict(duration=0))
     fig.update_layout(
-        height=height, margin=dict(l=0, r=0, t=40, b=140), paper_bgcolor=bg, hovermode="closest",
+        height=height, margin=dict(l=0, r=0, t=40, b=10), paper_bgcolor=bg, hovermode="closest",
         font=dict(color="#e2e8f0"),
         title=dict(text=("Full engine" if full else "Chamber + nozzle")
                    + " · side cutaway (drag to rotate · scroll to zoom · hover the numbered stations and blue dots)",
                    font=dict(size=14, color="#e2e8f0"), x=0.01),
         uirevision="keep", showlegend=False,
         hoverlabel=dict(bgcolor="#0f172a", bordercolor="#38bdf8", font=dict(size=13, color="#f8fafc"), align="left"),
-        scene=dict(domain=dict(x=[0.0, 0.94], y=[0.26, 1.0]), bgcolor=bg,
+        scene=dict(domain=dict(x=[0.0, 0.94], y=[0.0, 1.0]), bgcolor=bg,
                    xaxis=dict(range=[-z_max, -z_min], **axis), yaxis=dict(range=[-half, half], **axis),
                    zaxis=dict(range=[-half, half], **axis), aspectmode="manual",
                    aspectratio=dict(x=1.0, y=w / L, z=w / L),
@@ -624,32 +618,156 @@ def build_scene(res, n_frames=N_FRAMES, height=900):
                       steps=[dict(label=readout(k), method="animate",
                                   args=[[str(k)], dict(mode="immediate", frame=dict(duration=0, redraw=True),
                                                        transition=dict(duration=0))]) for k in idx])])
-    fig.layout.meta = {"live": live_values}       # per-frame HTML labels for player_html
+    fig.layout.meta = {"live": live_values,       # per-frame HTML labels for player_html
+                       "telemetry": telemetry(res, idx, full, targets)}
     return fig
 
 
-def _gauge_specs(res, full):
-    """Gauges under the engine: value(k) per frame, range, colour and an optional red limit line."""
+GAUGE_LEVELS = ("ok", "warn", "bad", "neutral", "na")
+
+
+def _num(v):
+    """A finite float, or None for missing / NaN / infinite readings."""
+    try:
+        v = float(v)
+    except (TypeError, ValueError):
+        return None
+    return v if math.isfinite(v) else None
+
+
+def _gauge_specs(res, full, targets=None):
+    """
+    The telemetry gauges: what each shows, its unit, a one-line explanation, value(k) per output step (None
+    when the model has no such quantity) and its thresholds. A threshold is (kind, value, label): "max" for a
+    real model limit or a mission ceiling, "min" for a mission target. No threshold means neutral styling.
+    """
     c = res.config
-    F = max(float(res.thrust.max()), 1e-9)
-    specs = [dict(title="Thrust (kN)", value=lambda k: float(res.thrust[k]) / 1e3, max=1.15 * F / 1e3, fmt=".2f",
-                  color="#f97316"),
-             dict(title="Chamber pressure (bar)", value=lambda k: float(res.p_c[k]) / 1e5,
-                  max=1.15 * float(res.p_c.max()) / 1e5, fmt=".1f", color="#3b82f6"),
-             dict(title="Isp (s)", value=lambda k: float(res.isp[k]), max=1.15 * max(float(res.isp.max()), 1.0),
-                  fmt=".0f", color="#22c55e")]
+    targets = targets or {}
+
+    def mission(key):
+        if key not in targets:
+            return []
+        kind, value = targets[key]
+        return [(kind, float(value), "mission target" if kind == "min" else "mission limit")]
+
+    specs = [
+        dict(key="thrust", title="Thrust", unit="kN", digits=2, related="Nozzle",
+             explain="Push on the engine: F = ṁ·Ve + (pe − pa)·Ae.",
+             value=lambda k: res.thrust[k] / 1e3, limits=mission("thrust")),
+        dict(key="p_c", title="Chamber pressure", unit="bar", digits=1, related="Combustion chamber",
+             explain="Gas pressure in the chamber: sets thrust and how hard the wall is heated.",
+             value=lambda k: res.p_c[k] / 1e5, limits=mission("p_c")),
+        dict(key="isp", title="Specific impulse", unit="s", digits=0, related="Nozzle",
+             explain="Thrust per weight of propellant per second: the engine's fuel economy.",
+             value=lambda k: res.isp[k] if res.mdot_out[k] > 1e-9 else None, limits=mission("isp")),
+    ]
     if full:
-        lim = c.jacket.T_wall_limit
-        specs += [dict(title="Hottest wall (K)", value=lambda k: float(res.T_wg_max[k]),
-                       max=max(1.3 * lim, 1.05 * float(res.T_wg_max.max())), fmt=".0f", color="#a855f7", limit=lim),
-                  dict(title="Mixture ratio O/F", value=lambda k: float(np.nan_to_num(res.of_in[k])),
-                       max=1.25 * c.propellant.of_max, fmt=".2f", color="#14b8a6")]
+        lim = float(c.jacket.T_wall_limit)
+        fuel = c.propellant.fuel
+        specs += [
+            dict(key="wall", title="Hottest wall", unit="K", digits=0, related="Cooling jacket",
+                 explain="Hottest point of the liner on the gas side.", value=lambda k: res.T_wg_max[k],
+                 limits=[("max", lim, "wall limit")]),
+            dict(key="fuel_in", title="Fuel into injector", unit="K", digits=0, related="Cooling jacket",
+                 explain="Fuel temperature after the cooling jacket (it cokes or breaks down if too hot).",
+                 value=lambda k: res.T_fuel_inj[k] if c.cooling == "regen" else None,
+                 limits=[("max", float(fuel.T_limit), "fuel limit")]),
+            dict(key="prop", title="Propellant left", unit="kg", digits=1, related="Propellant tanks",
+                 explain="Fuel plus LOX in the tanks; the status checks each tank, since one empty tank stops "
+                         "the engine.", value=lambda k: res.m_ft[k] + res.m_ot[k], limits=[],
+                 tanks=lambda k: (res.m_ft[k], c.m_fuel_tank0, res.m_ot[k], c.m_ox_tank0)),
+        ]
     else:
-        specs += [dict(title="Chamber temperature (K)", value=lambda k: float(res.T_c[k]),
-                       max=1.15 * float(res.T_c.max()), fmt=".0f", color="#ef4444"),
-                  dict(title="Mass flow (kg/s)", value=lambda k: float(res.mdot_out[k]),
-                       max=1.15 * max(float(res.mdot_out.max()), 1e-6), fmt=".3f", color="#14b8a6")]
+        specs += [
+            dict(key="wall", title="Hottest wall", unit="K", digits=0, related="Combustion chamber",
+                 explain="The Basic Lab has no wall model, so there is no wall temperature to show.",
+                 value=lambda k: None, limits=[]),
+        ]
+        if c.feed_mode == "blowdown":
+            specs.append(dict(key="tank", title="Tank pressure", unit="bar", digits=1, related="Propellant tanks",
+                              explain="Gas tank pressure: it falls for the whole burn as the tank empties.",
+                              value=lambda k: res.p_t[k] / 1e5, limits=[]))
+        else:
+            specs.append(dict(key="mdot", title="Mass flow out", unit="kg/s", digits=2, related="Nozzle",
+                              explain="Propellant leaving through the nozzle each second.",
+                              value=lambda k: res.mdot_out[k], limits=[]))
     return specs
+
+
+def gauge_status(spec, value):
+    """(level, text) for one reading: ok / warn / bad against its thresholds, neutral without, na if missing."""
+    v = _num(value)
+    if v is None:
+        return "na", "Unavailable"
+    if not spec["limits"]:
+        return "neutral", "No limit applies"
+    unit = f" {spec['unit']}" if spec["unit"] else ""
+    level, text = "ok", ""
+    rank = {"ok": 0, "warn": 1, "bad": 2}
+    for kind, lim, label in spec["limits"]:
+        shown = f"{lim:.{spec['digits']}f}{unit}"
+        if kind == "max":
+            if v > lim:
+                lv, tx = "bad", f"Above {label} ({shown})"
+            elif v > 0.9 * lim:
+                lv, tx = "warn", f"Near {label} ({shown})"
+            else:
+                lv, tx = "ok", f"Within {label} ({shown})"
+        else:
+            lv, tx = ("ok", f"Meets {label} (≥ {shown})") if v >= lim else ("warn", f"Below {label} (≥ {shown})")
+        if not text or rank[lv] > rank[level]:
+            level, text = lv, tx
+    return level, text
+
+
+def tank_status(fuel_left, fuel0, ox_left, ox0):
+    """
+    (level, text) for the propellant tanks, each judged on its own: the engine stops when EITHER tank is empty,
+    so a total that still looks healthy (plenty of LOX, no fuel) must not read as fine.
+    """
+    fracs = {"Fuel": float(fuel_left) / max(float(fuel0), 1e-9), "LOX": float(ox_left) / max(float(ox0), 1e-9)}
+    empty = [n for n, f in fracs.items() if f <= 0.005]
+    if empty:
+        return "bad", "Both tanks empty" if len(empty) == 2 else f"{empty[0]} tank empty"
+    low = [n for n, f in fracs.items() if f < 0.10]
+    if low:
+        return "warn", "Both tanks below 10%" if len(low) == 2 else f"{low[0]} tank below 10%"
+    return "ok", "Both tanks have propellant"
+
+
+def events_for(res):
+    """[(name, t)] of the moments worth jumping to: ignition, a mid-burn throttle change, shutdown."""
+    c = res.config
+    ev = [("Ignition", float(c.valve_open_time))]
+    if getattr(c, "throttle_time", None) is not None:
+        ev.append(("Throttle change", float(c.throttle_time)))
+    ev.append(("Shutdown", float(c.valve_close_time)))
+    return ev
+
+
+def telemetry(res, idx, full, targets=None):
+    """Per-frame gauge values, texts and statuses (one playback clock drives them all), histories and events."""
+    specs = _gauge_specs(res, full, targets)
+    t = res.t
+    hist_k = np.unique(np.linspace(0, t.size - 1, min(t.size, 240)).astype(int))
+    gauges = []
+    for sp in specs:
+        vals = [_num(sp["value"](k)) for k in idx]
+        stat = [tank_status(*sp["tanks"](k)) if "tanks" in sp and v is not None else gauge_status(sp, v)
+                for k, v in zip(idx, vals)]
+        hv = [_num(sp["value"](k)) for k in hist_k]
+        gauges.append(dict(
+            key=sp["key"], title=sp["title"], unit=sp["unit"], explain=sp["explain"], related=sp["related"],
+            text=["Unavailable" if v is None else f"{v:,.{sp['digits']}f}" for v in vals],
+            level=[s_[0] for s_ in stat], status=[s_[1] for s_ in stat],
+            limits=[dict(kind=k_, value=v_, label=l_) for k_, v_, l_ in sp["limits"]],
+            hist=dict(t=[round(float(t[k]), 5) for k in hist_k], v=[None if v is None else round(v, 4) for v in hv])))
+    frame_t = [float(t[k]) for k in idx]
+    events = []
+    for name, te in events_for(res):
+        j = int(np.searchsorted(np.asarray(frame_t), te - 1e-9))
+        events.append(dict(name=name, t=te, frame=min(j, len(idx) - 1)))
+    return dict(gauges=gauges, t=frame_t, events=events)
 
 
 def _neg(a):
@@ -713,14 +831,20 @@ def _light_colors(o, parent=""):
 
 def player_html(fig, light=False):
     """
-    The animated scene as a self-contained HTML page with its own Play / Resume / Pause buttons, time slider and
-    readout. 3-D animation redraws the whole figure every frame; Plotly's in-figure buttons are redrawn too, which
-    makes them flicker and lose clicks. These controls are ordinary page elements that the animation never touches,
-    and frames are stepped one at a time (the next starts only after the previous has drawn), so Pause always lands.
+    The animated scene as a self-contained page: the 3-D model with a telemetry panel beside it, a control bar
+    (Play, Pause, Restart, frame stepping, event jumps, timeline) and the inputs a student can edit.
+
+    One playback clock drives everything: a frame index i selects the model frame, the time readout, every
+    gauge value and status, and the cursor on the selected gauge's history. The animation runs in the browser
+    and never talks to Streamlit; only "set this input" (an explicit button) is sent back, through the bridge.
+    3-D animation redraws the whole figure every frame, so the controls are ordinary page elements the
+    animation never touches, and frames are stepped one at a time (the next starts only after the previous has
+    drawn), so Pause always lands.
     """
     import json
     import plotly.io as pio
     import plotly.offline as po
+    from viz.hostjs import HOST_JS, css_vars
 
     f = go.Figure(fig)
     pc = PLAYER_COLORS[bool(light)]
@@ -730,6 +854,7 @@ def player_html(fig, light=False):
     start = f.layout.sliders[0].active if f.layout.sliders else 0
     meta = f.layout.meta if isinstance(f.layout.meta, dict) else {}
     live = [meta.get("live", {}).get(n, ["", ""]) for n in names]
+    tele = meta.get("telemetry") or dict(gauges=[], t=[0.0] * len(names), events=[])
     live_idx = next((i for i, t in enumerate(f.data) if t.name == "live"), -1)
     # anchor points (plain numbers: in the page the trace arrays are base64-encoded and not directly indexable)
     anchors = ([[float(f.data[live_idx].x[n]), float(f.data[live_idx].y[n]), float(f.data[live_idx].z[n])]
@@ -738,8 +863,7 @@ def player_html(fig, light=False):
     f.layout.updatemenus = None          # remove the in-figure controls (an empty list would be ignored)
     f.layout.sliders = None
     f.update_layout(margin=dict(l=0, r=0, t=40, b=10))
-    plot_h = int((f.layout.height or 900) - 130)
-    f.update_layout(height=plot_h)
+    plot_h = int(f.layout.height or 640)
     # auto_play=False: to_html would otherwise start Plotly's own animation loop on load, racing this player
     # (out of sync labels, an animation Pause cannot stop, extra load on the main thread)
     # light theme: recolour the serialised figure last (it encodes the arrays, which the code above indexes)
@@ -750,42 +874,230 @@ def player_html(fig, light=False):
     return f"""<!doctype html><html><head><meta charset="utf-8">
 <script src="{cdn}"></script>
 <style>
-  html, body {{ margin: 0; background: {pc["bg"]}; color: {pc["ink"]};
-               font-family: {FONT}; }}
-  #bar {{ padding: 6px 14px 12px; }}
-  #readout {{ font-size: 16px; min-height: 24px; margin: 2px 0 8px; letter-spacing: .01em; }}
-  #slider {{ width: 100%; accent-color: {pc["edge"]}; height: 18px; margin: 0 0 10px; cursor: pointer; }}
-  .btn {{ font: 600 15px {FONT}; color: {pc["btn_ink"]}; background: {pc["btn"]}; border: 1.5px solid {pc["edge"]};
-          border-radius: 10px; padding: 8px 18px; margin-right: 8px; cursor: pointer; user-select: none;
-          box-shadow: {pc["shade"]}; }}
+  {css_vars(light)}
+  * {{ box-sizing: border-box; }}
+  html, body {{ margin: 0; background: {pc["bg"]}; color: {pc["ink"]}; font-family: {FONT}; }}
+  #top {{ display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 10px; align-items: start; }}
+  #sceneBox {{ min-height: {plot_h}px; }}
+  #tele {{ padding: 8px 10px 8px 0; }}
+  .th {{ font-size: 11px; letter-spacing: .14em; text-transform: uppercase; color: {pc["muted"]}; margin: 4px 0 6px; }}
+  #clock {{ background: #0284c7; color: #fff; border-radius: 10px; padding: 8px 14px; display: flex;
+           justify-content: space-between; align-items: baseline; margin-bottom: 8px; }}
+  #clockT {{ font: 700 30px ui-monospace, SFMono-Regular, Menlo, monospace; }}
+  #clock .u {{ font-weight: 700; letter-spacing: .1em; }}
+  #clockEv {{ font-size: 12px; opacity: .9; }}
+  .g {{ display: block; width: 100%; text-align: left; font: inherit; color: inherit; cursor: pointer;
+       background: var(--panel); border: 1.5px solid var(--line); border-left: 5px solid var(--strong);
+       border-radius: 10px; padding: 6px 10px; margin-bottom: 6px; box-shadow: var(--shadow); }}
+  .g:hover {{ border-color: var(--accent); }}
+  .g[aria-expanded="true"] {{ outline: 2px solid var(--accent); }}
+  .g .gt {{ display: flex; justify-content: space-between; font-size: 12.5px; color: {pc["muted"]}; font-weight: 600; }}
+  .g .gv {{ font: 700 24px ui-monospace, SFMono-Regular, Menlo, monospace; }}
+  .g .gv small {{ font: 600 13px {FONT}; color: {pc["muted"]}; margin-left: 4px; }}
+  .g .gx {{ font-size: 11.5px; color: {pc["muted"]}; line-height: 1.25; }}
+  .badge {{ display: inline-block; font-size: 11.5px; font-weight: 700; padding: 1px 8px; border-radius: 999px;
+           margin-top: 3px; }}
+  .lv-ok {{ border-left-color: var(--ok); }} .lv-ok .badge {{ background: var(--ok-soft); color: var(--ok); }}
+  .lv-warn {{ border-left-color: var(--warn); }} .lv-warn .badge {{ background: var(--warn-soft); color: var(--warn); }}
+  .lv-bad {{ border-left-color: var(--bad); }} .lv-bad .badge {{ background: var(--bad-soft); color: var(--bad); }}
+  .lv-neutral .badge, .lv-na .badge {{ background: var(--neutral-soft); color: {pc["muted"]}; }}
+  .lv-na .gv {{ font-size: 18px; color: {pc["muted"]}; }}
+  #hist {{ background: var(--panel); border: 1.5px solid var(--line); border-radius: 10px; padding: 6px 8px; }}
+  #hist .hh {{ display: flex; justify-content: space-between; font-size: 12.5px; font-weight: 600; }}
+  #hsvg {{ width: 100%; height: 120px; display: block; }}
+  #bar {{ padding: 6px 14px 8px; }}
+  #readout {{ font-size: 15px; min-height: 22px; margin: 2px 0 6px; }}
+  #timeline {{ position: relative; }}
+  #slider {{ width: 100%; accent-color: {pc["edge"]}; height: 18px; margin: 0 0 4px; cursor: pointer; }}
+  #ticks {{ position: relative; height: 18px; font-size: 11px; color: {pc["muted"]}; }}
+  #ticks span {{ position: absolute; transform: translateX(-50%); white-space: nowrap; }}
+  #ticks span::before {{ content: ""; position: absolute; left: 50%; top: -6px; height: 6px;
+                        border-left: 2px solid {pc["edge"]}; }}
+  .row {{ display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 4px; }}
+  .btn {{ font: 600 14px {FONT}; color: {pc["btn_ink"]}; background: {pc["btn"]}; border: 1.5px solid {pc["edge"]};
+          border-radius: 9px; padding: 7px 13px; cursor: pointer; user-select: none; box-shadow: {pc["shade"]}; }}
   .btn:hover {{ background: {pc["btn_hover"]}; }}
   .btn.primary {{ background: #0284c7; border-color: #0284c7; color: #ffffff; }}
   .btn.primary:hover {{ background: #0369a1; }}
   .btn.on {{ box-shadow: 0 0 0 2px {pc["edge"]} inset; }}
+  .btn.ev {{ border-style: dashed; }}
+  .sep {{ width: 1px; height: 26px; background: var(--line); margin: 0 4px; }}
   #state {{ font-size: 14px; color: {pc["muted"]}; margin-left: 6px; }}
+  #inputs {{ margin: 6px 14px 12px; padding: 8px 12px; border: 1.5px dashed var(--strong); border-radius: 12px; }}
+  #inputs .ih {{ display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }}
+  #editor {{ margin-top: 8px; }}
+  .inp {{ display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 6px 0; }}
+  .inp b {{ min-width: 150px; }}
+  .chip {{ font: 600 13px {FONT}; padding: 4px 10px; border-radius: 999px; border: 1.5px solid var(--line);
+          background: var(--raised); color: inherit; cursor: pointer; }}
+  .chip.cur {{ border-color: var(--accent); background: var(--accent-soft); }}
+  .inp input {{ width: 90px; font: inherit; padding: 4px 6px; border-radius: 7px; border: 1.5px solid var(--strong);
+               background: var(--panel); color: inherit; }}
+  .lock {{ color: var(--warn); font-weight: 600; }}
+  #imsg {{ font-size: 13px; color: var(--ok); font-weight: 600; min-height: 18px; }}
   #offline {{ display: none; padding: 40px; font-size: 16px; }}
   .live {{ position: absolute; pointer-events: none; font: 18px {FONT}; color: {pc["live"]}; line-height: 1.25;
            text-shadow: 0 1px 3px {pc["halo"]}, 0 0 6px {pc["halo"]}; white-space: nowrap; }}
   .live b {{ font-weight: 700; }}
+  @media (max-width: 820px) {{ #top {{ grid-template-columns: 1fr; }} #tele {{ padding: 0 12px; }} }}
 </style></head><body>
-{body}
-<div id="offline">The 3-D view needs an internet connection the first time (it loads Plotly from a CDN).</div>
+<div id="top">
+  <div id="sceneBox">{body}
+    <div id="offline">The 3-D view needs an internet connection the first time (it loads Plotly from a CDN).</div></div>
+  <aside id="tele" aria-label="Telemetry">
+    <div class="th">Measured output · this run</div>
+    <div id="clock"><div><span id="clockT">0.000</span> <span class="u">SEC</span></div><span id="clockEv"></span></div>
+    <div id="cards"></div>
+    <div id="hist" hidden><div class="hh"><span id="hT"></span><span class="muted" id="hS"></span></div>
+      <svg id="hsvg" viewBox="0 0 280 120" preserveAspectRatio="none"></svg></div>
+  </aside>
+</div>
 <div id="bar">
   <div id="readout"></div>
-  <input id="slider" type="range" min="0" max="{max(len(names) - 1, 0)}" value="{start}" step="1">
-  <button class="btn primary" id="play">&#9654;&nbsp; Play from start</button>
-  <button class="btn" id="resume">&#9205;&nbsp; Resume</button>
-  <button class="btn" id="pause">&#10074;&#10074;&nbsp; Pause</button>
-  <span id="state">paused</span>
+  <div id="timeline">
+    <input id="slider" type="range" min="0" max="{max(len(names) - 1, 0)}" value="{start}" step="1" aria-label="Time">
+    <div id="ticks"></div>
+  </div>
+  <div class="row">
+    <button class="btn primary" id="play" title="Play from the current moment">&#9654;&nbsp; Play</button>
+    <button class="btn" id="pause">&#10074;&#10074;&nbsp; Pause</button>
+    <button class="btn" id="restart" title="Play again from the start">&#8634;&nbsp; Restart</button>
+    <button class="btn" id="back" title="One frame back">&#9664;&#9664;</button>
+    <button class="btn" id="fwd" title="One frame forward">&#9654;&#9654;</button>
+    <span class="sep"></span><span id="evbtns" class="row"></span>
+    <span id="state">paused</span>
+  </div>
+</div>
+<div id="inputs" aria-label="Inputs you can edit">
+  <div class="ih"><span class="th" style="margin:0">Inputs you can edit · used by the next run</span>
+    <span id="ichips" class="row"></span></div>
+  <div id="editor"></div><div id="imsg" role="status" aria-live="polite"></div>
 </div>
 <script>
+{HOST_JS}
 (function () {{
   const NAMES = {json.dumps(names)}, LABELS = {json.dumps(labels)}, FRAME_MS = {FRAME_MS};
-  const LIVE = {json.dumps(live)}, ANCHORS = {json.dumps(anchors)};
+  const LIVE = {json.dumps(live)}, ANCHORS = {json.dumps(anchors)}, TELE = {json.dumps(tele)};
   const gd = document.getElementById("scene"), slider = document.getElementById("slider");
   const readout = document.getElementById("readout"), state = document.getElementById("state");
   let i = {int(start)}, playing = false, timer = null, run = 0;   // run: id of the current play loop
-  if (typeof Plotly === "undefined") {{ document.getElementById("offline").style.display = "block"; return; }}
+  let openGauge = null, INPUTS = [], openGroup = null;
+  // ---------------- telemetry: cards, history, events (all read the same frame index i)
+  const cards = document.getElementById("cards");
+  TELE.gauges.forEach((g, n) => {{
+    const b = document.createElement("button");
+    b.className = "g"; b.dataset.n = n; b.setAttribute("aria-expanded", "false");
+    b.innerHTML = `<div class="gt"><span>${{g.title}}</span><span>${{g.related}}</span></div>
+      <div class="gv"><span class="val"></span><small>${{g.unit}}</small></div>
+      <div class="gx">${{g.explain}}</div><span class="badge"></span>`;
+    b.onclick = () => {{ openGauge = openGauge === n ? null : n; drawHist(); rlFitHeight(); }};
+    cards.appendChild(b);
+  }});
+  function paintGauges() {{
+    cards.querySelectorAll(".g").forEach(b => {{
+      const g = TELE.gauges[+b.dataset.n];
+      b.className = "g lv-" + g.level[i];
+      b.querySelector(".val").textContent = g.text[i];
+      b.querySelector(".badge").textContent = g.status[i];
+      b.setAttribute("aria-label", `${{g.title}} ${{g.text[i]}} ${{g.unit}}: ${{g.status[i]}}`);
+      b.setAttribute("aria-expanded", openGauge === +b.dataset.n ? "true" : "false");
+    }});
+    document.getElementById("clockT").textContent = (TELE.t[i] || 0).toFixed(3);
+    const past = TELE.events.filter(e => e.frame <= i);
+    document.getElementById("clockEv").textContent =
+      past.length ? "after " + past[past.length - 1].name.toLowerCase() : "before ignition";
+    if (openGauge !== null) drawHist();
+  }}
+  function drawHist() {{
+    const box = document.getElementById("hist"), svg = document.getElementById("hsvg");
+    if (openGauge === null) {{ box.hidden = true; paintGaugesAria(); return; }}
+    const g = TELE.gauges[openGauge], ts = g.hist.t, vs = g.hist.v;
+    box.hidden = false;
+    document.getElementById("hT").textContent = g.title + " over the run (" + g.unit + ")";
+    const ok = vs.filter(v => v !== null);
+    if (!ok.length) {{ svg.innerHTML = `<text x="140" y="64" text-anchor="middle" font-size="13" fill="currentColor">
+      Unavailable for this run</text>`; document.getElementById("hS").textContent = ""; return; }}
+    const lims = g.limits.map(l => l.value);
+    let lo = Math.min(0, ...ok, ...lims), hi = Math.max(...ok, ...lims); if (hi === lo) hi = lo + 1;
+    const t0 = ts[0], t1 = ts[ts.length - 1] || 1, X = t => 4 + 272 * (t - t0) / (t1 - t0 || 1),
+          Y = v => 112 - 104 * (v - lo) / (hi - lo);
+    let d = "", pen = false;
+    ts.forEach((t, n) => {{ if (vs[n] === null) {{ pen = false; return; }}
+      d += (pen ? "L" : "M") + X(t).toFixed(1) + " " + Y(vs[n]).toFixed(1) + " "; pen = true; }});
+    let lim = g.limits.map(l => `<line x1="4" x2="276" y1="${{Y(l.value)}}" y2="${{Y(l.value)}}" stroke="var(--bad)"
+      stroke-dasharray="5 4" stroke-width="1.5"/><text x="274" y="${{Y(l.value) - 3}}" text-anchor="end" font-size="10"
+      fill="var(--bad)">${{l.label}}</text>`).join("");
+    const xc = X(TELE.t[i] || 0);
+    svg.innerHTML = `<rect x="0" y="0" width="280" height="120" fill="none"/>${{lim}}
+      <path d="${{d}}" fill="none" stroke="var(--accent)" stroke-width="2"/>
+      <line x1="${{xc}}" x2="${{xc}}" y1="4" y2="116" stroke="currentColor" stroke-dasharray="3 3"/>`;
+    document.getElementById("hS").textContent = "now " + g.text[i];
+    paintGaugesAria();
+  }}
+  function paintGaugesAria() {{
+    cards.querySelectorAll(".g").forEach(b => b.setAttribute("aria-expanded",
+                                                             openGauge === +b.dataset.n ? "true" : "false"));
+  }}
+  const ticks = document.getElementById("ticks"), evb = document.getElementById("evbtns");
+  let lastTick = -1e9;
+  TELE.events.forEach(e => {{
+    const s = document.createElement("span"), pos = 100 * e.frame / Math.max(NAMES.length - 1, 1);
+    s.style.left = pos + "%"; s.title = e.name;
+    if (pos > 85) s.style.transform = "translateX(-100%)";              // keep the last label inside the bar
+    s.textContent = pos - lastTick >= 14 ? e.name : "\u200b";       // crowded ticks stay unlabelled
+    if (pos - lastTick >= 14) lastTick = pos;
+    ticks.appendChild(s);
+    const b = document.createElement("button"); b.className = "btn ev"; b.textContent = "⤳ " + e.name;
+    b.onclick = () => {{ stop(); show(e.frame); }}; evb.appendChild(b);
+  }});
+  // ---------------- inputs the student can edit (data from Python: no page reload)
+  function renderInputs() {{
+    const chips = document.getElementById("ichips"), ed = document.getElementById("editor");
+    chips.innerHTML = "";
+    const groups = [...new Set(INPUTS.map(x => x.group))];
+    groups.forEach(gr => {{
+      const items = INPUTS.filter(x => x.group === gr);
+      const b = document.createElement("button"); b.className = "chip" + (openGroup === gr ? " cur" : "");
+      b.textContent = items[0].title.split(" ")[0] + " · " + items.map(x => fmtIn(x, x.value)).join(" · ") +
+                      (items.some(x => x.locked) ? " 🔒" : "") + "  ✎";
+      b.onclick = () => {{ openGroup = openGroup === gr ? null : gr; renderInputs(); }};
+      chips.appendChild(b);
+    }});
+    if (!openGroup) {{ ed.innerHTML = `<span class="muted" style="font-size:13px">Click the nozzle or a valve in the
+      model, or a chip above, to change a setting. The telemetry shows what this run measured; a change applies to
+      the controls and shows up in the next run.</span>`; rlFitHeight(); return; }}
+    ed.innerHTML = "";
+    INPUTS.filter(x => x.group === openGroup).forEach(x => {{
+      const row = document.createElement("div"); row.className = "inp";
+      const pre = x.presets.map(p => `<button class="chip${{p == x.value ? " cur" : ""}}" data-v="${{p}}"
+        ${{x.locked ? "disabled" : ""}}>${{fmtIn(x, p)}}</button>`).join("");
+      row.innerHTML = `<b>${{x.label}}</b><span class="muted">now ${{fmtIn(x, x.value)}}</span>${{pre}}
+        <input type="number" min="${{x.lo}}" max="${{x.hi}}" step="${{x.step}}" value="${{x.value}}"
+          aria-label="${{x.label}}" ${{x.locked ? "disabled" : ""}}>
+        <button class="btn" ${{x.locked ? "disabled" : ""}}>Set</button>
+        ${{x.locked ? `<span class="lock">🔒 ${{x.lock_reason}}</span>` : `<span class="muted">${{x.lo}}–${{x.hi}}
+        ${{x.unit}}</span>`}}`;
+      const inp = row.querySelector("input");
+      row.querySelectorAll(".chip").forEach(c => c.onclick = () => {{ inp.value = c.dataset.v; send(x, inp.value); }});
+      row.querySelector(".btn").onclick = () => send(x, inp.value);
+      inp.onkeydown = e => {{ if (e.key === "Enter") send(x, inp.value); }};
+      ed.appendChild(row);
+    }});
+    rlFitHeight();
+  }}
+  function fmtIn(x, v) {{ return (x.key === "eps" ? "ε " : "") + v + (x.unit ? " " + x.unit : ""); }}
+  function send(x, v) {{
+    if (x.locked) return;
+    const n = Number(v);
+    if (!isFinite(n) || n < x.lo || n > x.hi) {{
+      document.getElementById("imsg").textContent = `${{x.label}} must be between ${{x.lo}} and ${{x.hi}}.`; return; }}
+    rlSend({{type: "set_inputs", values: {{[x.key]: n}}}});
+    document.getElementById("imsg").textContent = `${{x.label}} → ${{n}}: sent to the controls. Run again to see it.`;
+  }}
+  rlOnData(d => {{ INPUTS = d.inputs || []; renderInputs(); }});
+  if (typeof Plotly === "undefined") {{
+    document.getElementById("offline").style.display = "block"; paintGauges(); return;
+  }}
   // ---- live values: HTML labels projected onto 3-D anchor points (cheap; 3-D text is re-triangulated on change)
   const labels = [0, 1].map(() => {{ const d = document.createElement("div"); d.className = "live";
                                      document.body.appendChild(d); return d; }});
@@ -818,7 +1130,7 @@ def player_html(fig, light=False):
   }}
   function show(j) {{
     i = Math.max(0, Math.min(NAMES.length - 1, j));
-    slider.value = i; readout.innerHTML = LABELS[i] || "";
+    slider.value = i; readout.innerHTML = LABELS[i] || ""; paintGauges();
     keepCamera();
     return Plotly.animate(gd, [NAMES[i]], {{mode: "immediate", frame: {{duration: 0, redraw: true}},
                                            transition: {{duration: 0}}}}).then(placeLabels);
@@ -828,7 +1140,7 @@ def player_html(fig, light=False):
     document.getElementById("pause").classList.toggle("on", !playing);
   }}
   // every Pause / Play starts a new run id; a frame that finishes drawing after the run changed (a quick
-  // Pause -> Resume) must not schedule another step, or two loops would advance the animation at once
+  // Pause -> Play) must not schedule another step, or two loops would advance the animation at once
   function stop() {{ playing = false; run++; clearTimeout(timer); setState(); }}
   function step(r) {{
     if (!playing || r !== run) return;
@@ -837,23 +1149,35 @@ def player_html(fig, light=False):
   }}
   function play(fromStart) {{
     stop(); playing = true; setState();
-    const r = run, restart = fromStart || i >= NAMES.length - 1;   // Resume at the last frame starts over
+    const r = run, restart = fromStart || i >= NAMES.length - 1;   // Play at the last frame starts over
     (restart ? show(0) : Promise.resolve()).then(() => {{
       if (playing && r === run) timer = setTimeout(() => step(r), FRAME_MS);
     }});
   }}
-  document.getElementById("play").onclick = () => play(true);
-  document.getElementById("resume").onclick = () => play(false);
+  document.getElementById("play").onclick = () => play(false);
+  document.getElementById("restart").onclick = () => play(true);
   document.getElementById("pause").onclick = stop;
+  document.getElementById("back").onclick = () => {{ stop(); show(i - 1); }};
+  document.getElementById("fwd").onclick = () => {{ stop(); show(i + 1); }};
   slider.oninput = (e) => {{ stop(); show(+e.target.value); }};
   window.playerIndex = () => i;                     // used by the automated UI tests
+  window.playerTime = () => TELE.t[i];
+  window.playerGauge = (n) => TELE.gauges[n] ? [TELE.gauges[n].text[i], TELE.gauges[n].status[i]] : null;
   window.playerCamera = () => {{ const sc = sceneObj(); return sc && sc.getCamera ? sc.getCamera() : null; }};
-  readout.innerHTML = LABELS[i] || ""; setState();
+  readout.innerHTML = LABELS[i] || ""; setState(); paintGauges();
   gd.on && gd.on("plotly_relayouting", placeLabels); // follow the labels while the user rotates or zooms
   gd.on && gd.on("plotly_relayout", placeLabels);
+  gd.on && gd.on("plotly_click", ev => {{          // click a part of the model to edit its input
+    const nm = (ev.points && ev.points[0] && ev.points[0].data.name) || "";
+    const gr = ["Valves", "Injector", "Pumps"].includes(nm) ? "valves" : ["Wall", "Gas", "Exhaust"].includes(nm)
+               ? "nozzle" : null;
+    if (gr && INPUTS.some(x => x.group === gr)) {{ openGroup = gr; renderInputs();
+      document.getElementById("inputs").scrollIntoView({{block: "nearest"}}); }}
+  }});
   window.addEventListener("resize", placeLabels);
   (function waitForScene(n) {{                       // first placement once the WebGL scene exists
     if (sceneObj() && sceneObj().glplot) placeLabels(); else if (n < 100) setTimeout(() => waitForScene(n + 1), 100);
   }})(0);
+  renderInputs();
 }})();
 </script></body></html>"""

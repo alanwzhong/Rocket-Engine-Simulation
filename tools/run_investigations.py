@@ -10,7 +10,6 @@ Uses only the physics core (core/, game/); no Streamlit.
 from __future__ import annotations
 
 import json
-import math
 import os
 import sys
 import time
@@ -22,7 +21,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from core.gas import GASES, RP1_PRODUCTS
 from core.nozzle import NozzleGeometry
 from core.combustion import PROPELLANTS
-from core.engine import FullEngineConfig, simulate_engine, steady_operating_point
+from core.engine import simulate_engine, steady_operating_point
 from core.transient import EngineConfig, simulate
 from core import validation
 from core.investigations import (base_cfg, inv_mixture_ratio, inv_cooling, inv_channels, inv_expansion,  # noqa: F401
@@ -85,10 +84,11 @@ def validation_all():
     b = simulate_engine(base_cfg(), rtol=1e-9, atol=1e-11).total_impulse
     out["solver"].append({"case": "Full engine total impulse, rtol 1e-5 vs 1e-9", "rel_error": abs(a - b) / b,
                           "I_loose": a, "I_tight": b})
-    a = simulate_engine(base_cfg(), n_out=200).p_c
-    b = simulate_engine(base_cfg(), n_out=800)
+    coarse = simulate_engine(base_cfg(), n_out=200)
+    fine = simulate_engine(base_cfg(), n_out=800)
+    a, b = coarse.p_c[coarse.steady_index()], fine.p_c[fine.steady_index()]
     out["solver"].append({"case": "Full engine steady p_c, 200 vs 800 output points",
-                          "rel_error": float(abs(a.max() - b.p_c.max()) / b.p_c.max())})
+                          "rel_error": float(abs(a - b) / b)})
     for b in validation.gas_dynamics_benchmarks():
         out["tables"].append({"quantity": b["Quantity"], "model": b["Model"], "reference": b["Reference"],
                               "rel_error": b["Relative error"]})
@@ -106,7 +106,7 @@ def missions():
     out = []
     for key, m in MISSIONS.items():
         d, s = _run_mission(key, {}), _run_mission(key, m.solution)
-        out.append({"title": m.title, "solution": {k: float(v) for k, v in m.solution.items()},
+        out.append({"title": m.title, "solution": {k: v if isinstance(v, str) else float(v) for k, v in m.solution.items()},
                     "default_met": sum(o.ok for o in d.objectives), "n_obj": len(d.objectives),
                     "default_failed": [f"{o.name}: {o.actual} (needs {o.target})" for o in d.objectives if not o.ok],
                     "solved_passed": s.passed, "score": s.score, "score_text": s.score_text})

@@ -1,0 +1,65 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<!--
+  RocketLab bridge: a minimal Streamlit custom component (no build step, protocol v1).
+  It hosts a self-contained page (args.html) in an inner frame and:
+    * reloads that page only when args.version changes (a new run, a theme switch), so playback, rotation
+      and dragging inside it are never interrupted by a Streamlit rerun;
+    * forwards small, changing data (args.data) into the page with postMessage, without reloading it;
+    * forwards explicit events from the page ({rocketlab: "event"}) to Python as the component value.
+  Playback frames and drag movement stay inside the page: they never reach Streamlit.
+-->
+<style>
+  html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; }
+  iframe { display: block; width: 100%; border: 0; }
+</style>
+</head>
+<body>
+<iframe id="inner" title="RocketLab view"></iframe>
+<script>
+(function () {
+  const inner = document.getElementById("inner");
+  let version = null, data = {}, height = 400, sent = 0;
+
+  function toStreamlit(type, extra) {
+    window.parent.postMessage(Object.assign({isStreamlitMessage: true, type: type}, extra), "*");
+  }
+  function setHeight(h) {
+    height = Math.max(60, Math.round(h));
+    inner.style.height = height + "px";
+    toStreamlit("streamlit:setFrameHeight", {height: height});
+  }
+  function pushData() {
+    if (inner.contentWindow) inner.contentWindow.postMessage({rocketlab: "data", data: data}, "*");
+  }
+
+  window.addEventListener("message", function (e) {
+    const m = e.data || {};
+    if (m.type === "streamlit:render") {                 // from Streamlit
+      const a = m.args || {};
+      data = a.data || {};
+      if (a.version !== version) {
+        version = a.version;
+        setHeight(a.height || height);
+        inner.srcdoc = a.html || "";
+      } else {
+        pushData();
+      }
+      return;
+    }
+    if (e.source !== inner.contentWindow) return;        // only the hosted page may talk to Python
+    if (m.rocketlab === "ready") pushData();
+    else if (m.rocketlab === "height") setHeight(m.height);
+    else if (m.rocketlab === "event") {
+      sent += 1;
+      const ev = Object.assign({}, m.event, {id: Date.now() + "-" + sent});
+      toStreamlit("streamlit:setComponentValue", {value: ev, dataType: "json"});
+    }
+  });
+  toStreamlit("streamlit:componentReady", {apiVersion: 1});
+})();
+</script>
+</body>
+</html>

@@ -27,9 +27,9 @@ from dataclasses import dataclass, field
 import numpy as np
 
 _trapz = getattr(np, "trapezoid", None) or np.trapz  # numpy 1.x / 2.x compatible
-from .numerics import integrate, output_times
+from .numerics import output_times
 
-from .gas import IdealGas, G0
+from .gas import IdealGas
 from .nozzle import NozzleGeometry, nozzle_mass_flow, solve_nozzle
 from .flow_devices import orifice_mass_flow
 from .atmosphere import ambient_at, altitude_at, pressure as atm_pressure
@@ -114,8 +114,15 @@ class SimResult:
                 "d_t [mm]": c.nozzle.throat_diameter * 1000, "pa [bar]": c.ambient_pressure / 1e5,
                 "p_c [bar]": self.p_c.max() / 1e5, "T_c [K]": self.T_c.max(),
                 "Thrust [kN]": self.thrust[k] / 1e3, "Isp [s]": self.isp[k],
-                "Impulse [N·s]": self.total_impulse, "Propellant used [kg]": self.M_out[-1],
+                "Impulse [N·s]": self.total_impulse, "Propellant used [kg]": self.M_in[-1],
                 "Heat lost [kJ]": -self.Q[-1] / 1e3}
+
+
+_M_FLOOR = 1e-12
+
+
+def _empty_taper(m):
+    return min(max((m - _M_FLOOR) / 1e-9, 0.0), 1.0)
 
 
 def _valve_open(cfg: EngineConfig, t):
@@ -130,18 +137,18 @@ def _inflow(cfg: EngineConfig, t, m_t, T_t, p_c):
         return cfg.mdot_feed * cfg.throttle, cfg.T_feed
     p_t = m_t * cfg.gas.R * T_t / cfg.tank_volume
     mdot = orifice_mass_flow(p_t, T_t, p_c, cfg.valve_area * cfg.throttle, cfg.gas, cfg.valve_cd)
-    return mdot, T_t   # isenthalpic valve: h_in = h_tank
+    return mdot * _empty_taper(m_t), T_t   # isenthalpic valve: h_in = h_tank
 
 
 def _rhs(t, y, cfg: EngineConfig):
-    m_c, T_c, m_t, T_t = y[:4]
+    m_c_raw, T_c, m_t_raw, T_t = y[:4]
     # floors guard against implicit-solver trial steps that overshoot below zero
-    m_c, T_c, m_t, T_t = max(m_c, 1e-12), max(T_c, 1.0), max(m_t, 1e-12), max(T_t, 1.0)
+    m_c, T_c, m_t, T_t = max(m_c_raw, _M_FLOOR), max(T_c, 1.0), max(m_t_raw, _M_FLOOR), max(T_t, 1.0)
     gas, cv, cp = cfg.gas, cfg.gas.cv, cfg.gas.cp
     p_c = m_c * gas.R * T_c / cfg.chamber_volume
 
-    mdot_in, T_in = _inflow(cfg, t, m_t, T_t, p_c)
-    mdot_out = nozzle_mass_flow(p_c, T_c, ambient_at(cfg, t), gas, cfg.nozzle)
+    mdot_in, T_in = _inflow(cfg, t, m_t_raw, T_t, p_c)
+    mdot_out = nozzle_mass_flow(p_c, T_c, ambient_at(cfg, t), gas, cfg.nozzle) * _empty_taper(m_c_raw)
     Qdot = -cfg.hA_wall * (T_c - cfg.T_wall)
 
     # chamber
@@ -153,7 +160,7 @@ def _rhs(t, y, cfg: EngineConfig):
     if cfg.feed_mode == "blowdown":
         dm_t = -mdot_in
         dU_t = -mdot_in * cp * T_t
-        dT_t = (dU_t - cv * T_t * dm_t) / (m_t * cv)
+        dT_t = (dU_t - cv * T_t * dm_t) / (max(m_t, 1e-9) * cv)
     else:
         dm_t = dT_t = 0.0
 
@@ -162,6 +169,7 @@ def _rhs(t, y, cfg: EngineConfig):
 
 
 def simulate(cfg: EngineConfig, n_out=600, rtol=1e-8, atol=1e-10) -> SimResult:
+    from .numerics import piecewise_integrate, segment_breaks
     gas = cfg.gas
     m_c0 = cfg.p_chamber_init * cfg.chamber_volume / (gas.R * cfg.T_chamber_init)
     if cfg.feed_mode == "blowdown":
@@ -172,22 +180,13 @@ def simulate(cfg: EngineConfig, n_out=600, rtol=1e-8, atol=1e-10) -> SimResult:
 
     t_eval = output_times(cfg.t_end, n_out, [cfg.valve_open_time, cfg.valve_close_time], 0.06)
     # Integrate piecewise so the valve open/close discontinuities fall on segment edges.
-    breaks = sorted({0.0, cfg.t_end,
-                     *[tb for tb in (cfg.valve_open_time, cfg.valve_close_time) if 0 < tb < cfg.t_end]})
-    ts, ys = [], []
-    y = y0
-    for a, b in zip(breaks[:-1], breaks[1:]):
-        te = t_eval[(t_eval >= a) & (t_eval <= b)]
-        sol = integrate(_rhs, a, b, y, te if len(te) else None, (cfg,), rtol, atol, (b - a) / 50,
-                        methods=("LSODA", "BDF", "Radau"))
-        y = sol.y[:, -1]
-        # avoid duplicated break points
-        keep = np.ones(sol.t.size, bool) if not ts else sol.t > ts[-1][-1]
-        ts.append(sol.t[keep]); ys.append(sol.y[:, keep])
-    t = np.concatenate(ts)
-    Y = np.concatenate(ys, axis=1)
+    breaks = segment_breaks(cfg.t_end, (cfg.valve_open_time, cfg.valve_close_time))
+    t, Y = piecewise_integrate(_rhs, y0, breaks, t_eval, (cfg,), rtol, atol,
+                               methods=("LSODA", "BDF", "Radau"), n_sub=50)
     m_c, T_c, m_t, T_t, M_in, M_out, E_in, E_out, Q = Y
-    m_c, T_c, T_t = np.maximum(m_c, 1e-12), np.maximum(T_c, 1.0), np.maximum(T_t, 1.0)
+    m_c, T_c, T_t = np.maximum(m_c, _M_FLOOR), np.maximum(T_c, 1.0), np.maximum(T_t, 1.0)
+    if cfg.feed_mode == "blowdown":
+        m_t = np.maximum(m_t, _M_FLOOR)
 
     p_c = m_c * gas.R * T_c / cfg.chamber_volume
     p_t = m_t * gas.R * T_t / cfg.tank_volume if cfg.feed_mode == "blowdown" else np.zeros_like(t)
@@ -215,10 +214,25 @@ def simulate(cfg: EngineConfig, n_out=600, rtol=1e-8, atol=1e-10) -> SimResult:
 
 def steady_chamber_pressure(cfg: EngineConfig):
     """
-    Analytical steady state for the pump-fed case (choked nozzle, adiabatic):
+    Analytical steady state for the pump-fed case (choked when pa/p_c <= r1; subsonic venturi otherwise):
       mdot_feed = p_c*At/sqrt(T_feed) * Gamma   ->   p_c = mdot*sqrt(T)/(At*Gamma)
     Used for validation and for mission targets.
     """
-    from .nozzle import choked_mass_flux_parameter
+    from scipy.optimize import brentq
+    from .nozzle import choked_mass_flux_parameter, critical_back_pressure_ratios
+
+    mdot_eff = cfg.mdot_feed * cfg.throttle
+    pa = cfg.ambient_pressure
+    if mdot_eff <= 0.0:
+        return float(pa)
     G = choked_mass_flux_parameter(cfg.gas.gamma, cfg.gas.R)
-    return cfg.mdot_feed * cfg.throttle * np.sqrt(cfg.T_feed) / (cfg.nozzle.At * G)
+    p_choked = mdot_eff * np.sqrt(cfg.T_feed) / (cfg.nozzle.At * G)
+    if pa <= 0.0:
+        return float(p_choked)
+    r1, *_ = critical_back_pressure_ratios(cfg.nozzle.expansion_ratio, cfg.gas.gamma)
+    if pa / p_choked <= r1:
+        return float(p_choked)
+    resid = lambda p: nozzle_mass_flow(p, cfg.T_feed, pa, cfg.gas, cfg.nozzle) - mdot_eff
+    if resid(pa / r1) <= 0.0:
+        return float(p_choked)
+    return float(brentq(resid, pa, pa / r1, xtol=1e-12 * max(pa, 1.0), rtol=1e-12))

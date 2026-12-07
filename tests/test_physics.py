@@ -470,3 +470,114 @@ def test_run_achievements_trigger(make, expected):
 def test_default_engine_earns_only_first_light():
     res = simulate_engine(FullEngineConfig(PROPELLANTS["LOX / Methane"], NozzleGeometry(0.062, 6.0)))
     assert ach.check_run(res) == ["first_light"]
+
+
+# ---------------------------------------------------------------- regressions
+def test_narrow_valve_ramp_and_ulp_boundaries_integrate_cleanly():
+    P = PROPELLANTS["LOX / RP-1 (kerosene)"]
+    nz = NozzleGeometry(0.062, 6.0)
+    assert simulate_engine(FullEngineConfig(P, nz, valve_ramp=0.0005), n_out=100).t.size > 0
+    assert simulate_engine(FullEngineConfig(P, nz, valve_ramp=0.001, throttle_time=0.5, throttle_level=0.5),
+                           n_out=250).t.size > 0
+    assert simulate_engine(FullEngineConfig(P, nz, valve_open_time=0.1, valve_ramp=0.2,
+                                            valve_close_time=0.5, t_end=1.0)).t.size > 0
+
+
+def test_solve_nozzle_handles_near_unity_expansion_and_matches_nozzle_mass_flow():
+    from core.nozzle import nozzle_mass_flow
+
+    g = PROPELLANTS["LOX / RP-1 (kerosene)"].products(2.5)
+    nz_tiny = NozzleGeometry(0.05, 1.0 + 1e-10)
+    r1t, r2t, *_ = critical_back_pressure_ratios(nz_tiny.expansion_ratio, g.gamma)
+    sol_shock = solve_nozzle(1e6, 3000.0, 0.5 * (r1t + r2t) * 1e6, g, nz_tiny)
+    assert sol_shock.regime == "Normal shock in nozzle"
+
+    nz = NozzleGeometry(0.05, 10.0)
+    assert solve_nozzle(1.0005e5, 3000.0, 1e5, g, nz).mdot == pytest.approx(
+        nozzle_mass_flow(1.0005e5, 3000.0, 1e5, g, nz))
+
+
+def test_vacuum_emptying_conserves_mass_and_matches_comparison_metrics():
+    from core.performance import comparison_metrics
+
+    cfg = EngineConfig(gas=GASES["Nitrogen (cold gas)"], nozzle=NozzleGeometry(0.05, 6.0),
+                       ambient_pressure=0.0, chamber_volume=0.0001, p_chamber_init=1e4,
+                       valve_open_time=0.0, valve_close_time=0.0, t_end=10.0)
+    res = simulate(cfg)
+    assert validation.chamber_mass_balance(res)["passed"]
+    assert validation.chamber_energy_balance(res)["passed"]
+    assert res.summary()["Propellant used [kg]"] == pytest.approx(comparison_metrics(res)["Propellant used [kg]"])
+
+
+def test_steady_chamber_pressure_handles_zero_throttle_and_unchoked_flow():
+    nz = NozzleGeometry(0.05, 6.0)
+    ng = GASES["Nitrogen (cold gas)"]
+    assert steady_chamber_pressure(EngineConfig(gas=ng, nozzle=nz, throttle=0.0, ambient_pressure=1e5)) == 1e5
+    p_low = steady_chamber_pressure(EngineConfig(gas=ng, nozzle=nz, mdot_feed=0.01, ambient_pressure=1e5))
+    assert p_low > 1e5
+
+
+def test_dry_fuel_tank_stops_gg_and_unclosed_gg_matches_steady_op():
+    from core.engine import steady_operating_point, valve_schedule
+    from core.sweep import transient_row
+
+    P = PROPELLANTS["LOX / RP-1 (kerosene)"]
+    nz = NozzleGeometry(0.062, 6.0)
+    res_dry = simulate_engine(FullEngineConfig(P, nz, turbopump=Turbopump("gas_generator"),
+                                               m_fuel_tank0=0.5, m_ox_tank0=50.0, valve_close_time=1.5, t_end=1.8))
+    dry_pts = np.where((res_dry.t > 0.5) & (res_dry.t < 1.4) & (res_dry.m_ft < 1e-5))[0]
+    assert dry_pts.size > 0
+    assert res_dry.mdot_gg[dry_pts[-1]] == 0.0 and res_dry.turbine_power[dry_pts[-1]] == 0.0
+
+    bad_gg = FullEngineConfig(P, nz, turbopump=Turbopump("gas_generator", pressure_ratio=1.05))
+    sim_bad, op_bad = simulate_engine(bad_gg), steady_operating_point(bad_gg)
+    k = sim_bad.steady_index()
+    assert math.isinf(sim_bad.mdot_gg[k]) and math.isinf(op_bad["mdot_gg"])
+    assert sim_bad.isp_system[k] == 0.0 and op_bad["isp_system"] == 0.0
+
+    cfg_th = FullEngineConfig(P, nz, valve_open_time=0.05, valve_ramp=0.2,
+                              throttle_time=0.3, throttle_level=0.5, valve_close_time=0.8)
+    assert not cfg_th.full_stroke(0.35, valve_schedule(cfg_th, 0.35))
+    assert math.isnan(transient_row(FullEngineConfig(P, nz, fuel_valve=0.0, ox_valve=0.0))["Rise time to 90% p_c [ms]"])
+
+
+def test_missions_lock_material_ramps_and_check_mid_burn_transients_and_zero_flow_badges():
+    assert not _run_mission("mixture", {"material": "Stainless steel 304", "ox_valve": 0.45}).passed
+    assert not _run_mission("kerosene", {"throttle_time": 0.7, "throttle_level": 0.4, "film_fraction": 0.05}).passed
+    P = PROPELLANTS["LOX / RP-1 (kerosene)"]
+    res0 = simulate_engine(FullEngineConfig(P, NozzleGeometry(0.062, 6.0), fuel_valve=0.0, ox_valve=0.0,
+                                            film_fraction=0.10, throttle_time=0.8, climb=(0.0, 30_000.0)))
+    assert ach.check_run(res0) == []
+
+
+def test_subsonic_regularized_nozzle_conserves_energy_and_weak_shock_p0e():
+    from core.nozzle import nozzle_mass_flow
+
+    g = PROPELLANTS["LOX / RP-1 (kerosene)"].products(2.5)
+    nz = NozzleGeometry(0.05, 10.0)
+    for factor in (1.0005, 1.0001, 1.00001):
+        p0 = 1e5 * factor
+        sol = solve_nozzle(p0, 3000.0, 1e5, g, nz)
+        assert sol.mdot == pytest.approx(nozzle_mass_flow(p0, 3000.0, 1e5, g, nz), rel=1e-12)
+        assert validation.nozzle_energy_check(p0, 3000.0, 1e5, g, nz)["passed"]
+        assert validation.nozzle_mass_check(p0, 3000.0, 1e5, g, nz)["passed"]
+
+    nz_tiny = NozzleGeometry(0.05, 1.0 + 1e-10)
+    r1t, r2t, *_ = critical_back_pressure_ratios(nz_tiny.expansion_ratio, g.gamma)
+    sol_shock = solve_nozzle(1e6, 3000.0, 0.5 * (r1t + r2t) * 1e6, g, nz_tiny)
+    assert sol_shock.p0e <= 1e6
+
+
+def test_steady_chamber_pressure_accurate_at_low_ambient_pressure():
+    from core.nozzle import choked_mass_flux_parameter, nozzle_mass_flow
+
+    g = GASES["Nitrogen (cold gas)"]
+    nz = NozzleGeometry(0.05, 6.0)
+    r1, *_ = critical_back_pressure_ratios(nz.expansion_ratio, g.gamma)
+    G = choked_mass_flux_parameter(g.gamma, g.R)
+    pa = 80.0
+    mdot_crit = (pa / r1) * nz.At / math.sqrt(300.0) * G
+    cfg = EngineConfig(gas=g, nozzle=nz, mdot_feed=0.001 * mdot_crit, T_feed=300.0, ambient_pressure=pa)
+    p = steady_chamber_pressure(cfg)
+    assert p > pa
+    assert nozzle_mass_flow(p, cfg.T_feed, pa, g, nz) == pytest.approx(cfg.mdot_feed, rel=1e-4)

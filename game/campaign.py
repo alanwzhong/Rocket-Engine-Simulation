@@ -105,7 +105,14 @@ LEVELS = [
           "cooling will help, but film fuel doesn't burn, and we can't give up much Isp.",
           "Film plus a thinner liner. Two fixes, each too weak alone. That's real engineering. The backup "
           "engine is certified."),
-    Level("impossible", "impossible", "Chapter 9 · The Impossible Engine", "okafor",
+    Level("spare_parts", "expert", "Chapter 9 · Spare Parts", "patel",
+          "Bad news from the supply chain: the flight engine's parts are on back-order, and Okafor still wants the "
+          "backup booster on the stand this week. No machining, no new sliders. We build it from what's on the "
+          "shelf: four nozzles, four liners, three turbopumps, four valve kits. It has to climb from the pad to "
+          "20 km on a turbine-driven pump set. Drag one part into each slot and make every number green.",
+          "Every part off the shelf, and every number green. Notice that each wrong part failed a different "
+          "objective: that's how you diagnose an engine. Read the failure, find the part that owns it."),
+    Level("impossible", "impossible", "Chapter 10 · The Impossible Engine", "okafor",
           "This is it: the flight engine. Gas-generator cycle, lift-off from the pad, 4 seconds to 30 km. It "
           "needs 26 kN at lift-off and 302 s of system Isp, counting every kilogram the gas generator dumps. No "
           "separation, every limit respected. The review board called it impossible. Prove them wrong.",

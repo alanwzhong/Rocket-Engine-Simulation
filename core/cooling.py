@@ -48,7 +48,7 @@ import math
 import numpy as np
 
 from .gas import IdealGas
-from .nozzle import NozzleGeometry, engine_contour, mach_from_area_ratio, T0_over_T, choked_mass_flux_parameter
+from .nozzle import NozzleGeometry, engine_contour, mach_from_area_ratio, choked_mass_flux_parameter
 from .combustion import Liquid
 
 K_FILM = 0.05        # film decay constant (see module docstring)

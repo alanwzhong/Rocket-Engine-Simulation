@@ -23,6 +23,21 @@ def output_times(t_end, n_out, events, window):
     return t[(t >= 0.0) & (t <= t_end)]
 
 
+def segment_breaks(t_end, points, tol=1e-12):
+    """Sorted segment boundaries in [0, t_end], merging near-duplicate ULP collisions cleanly."""
+    raw = sorted([0.0, t_end, *[p for p in points if 0.0 < p < t_end]])
+    breaks = [raw[0]]
+    for b in raw[1:]:
+        if b - breaks[-1] > tol:
+            breaks.append(b)
+    if breaks[-1] < t_end:
+        if len(breaks) > 1 and t_end - breaks[-1] <= tol:
+            breaks[-1] = t_end
+        elif t_end - breaks[-1] > tol:
+            breaks.append(t_end)
+    return breaks
+
+
 class _Budget(Exception):
     pass
 
@@ -54,3 +69,25 @@ def integrate(rhs, a, b, y0, t_eval, args, rtol, atol, max_step,
             last_err = f"{method}: {e!r}"
     raise RuntimeError("The ODE solver could not integrate this operating point (" + str(last_err) + "). "
                        "Try less extreme settings.")
+
+
+def piecewise_integrate(rhs, y0, breaks, t_eval, args, rtol, atol,
+                        methods=("BDF", "Radau", "LSODA"), n_sub=40):
+    """Integrate segment by segment across discontinuities, ensuring state continuity at every break b."""
+    ts, ys, y = [], [], y0
+    for a, b in zip(breaks[:-1], breaks[1:]):
+        te = t_eval[(t_eval >= a) & (t_eval <= b)]
+        # Ensure solve_ivp evaluates at the segment end `b` so `sol.y[:, -1]` advances the next segment cleanly.
+        if len(te) and te[-1] < b - 1e-15:
+            te_run = np.append(te, b)
+        elif len(te):
+            te_run = te
+        else:
+            te_run = None
+        sol = integrate(rhs, a, b, y, te_run, args, rtol, atol, (b - a) / n_sub, methods=methods)
+        y = sol.y[:, -1]
+        keep = np.ones(sol.t.size, bool) if not ts else sol.t > ts[-1][-1]
+        if keep.any():
+            ts.append(sol.t[keep])
+            ys.append(sol.y[:, keep])
+    return np.concatenate(ts), np.concatenate(ys, axis=1)

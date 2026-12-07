@@ -144,6 +144,14 @@ class NozzleSolution:
 _LIN = 1e-3   # relative pressure difference below which near-zero flows are linearised
 
 
+def _subsonic_regularization(p0, pb, r1):
+    """Linearisation factor matching `nozzle_mass_flow` near p0 = pb to avoid sqrt singularity."""
+    lin = min(_LIN, 0.5 * (1.0 / r1 - 1.0))
+    if p0 < pb * (1.0 + lin):
+        return (p0 - pb) / (pb * lin), pb * (1.0 + lin)
+    return 1.0, p0
+
+
 def nozzle_mass_flow(p0, T0, pb, gas: IdealGas, geom: NozzleGeometry):
     """Fast mass-flow-only evaluation (used inside the transient ODE RHS)."""
     if p0 <= pb or p0 <= 0.0:
@@ -152,16 +160,9 @@ def nozzle_mass_flow(p0, T0, pb, gas: IdealGas, geom: NozzleGeometry):
     r1, *_ = critical_back_pressure_ratios(geom.expansion_ratio, g)
     if pb / p0 <= r1:       # choked
         return p0 * geom.At / math.sqrt(T0) * choked_mass_flux_parameter(g, R)
-    # unchoked: isentropic subsonic exit at pe = pb.
-    # mdot ~ sqrt(p0 - pb) has an infinite slope at p0 = pb, which stalls ODE solvers, so the
-    # last 0.1 % of pressure difference is replaced by a straight line through zero.
-    # (The line must end inside the unchoked range, which is very narrow for large expansion ratios.)
-    scale = 1.0
-    lin = min(_LIN, 0.5 * (1.0 / r1 - 1.0))
-    if p0 < pb * (1.0 + lin):
-        scale = (p0 - pb) / (pb * lin)
-        p0 = pb * (1.0 + lin)
-    Me = math.sqrt(max(2.0 / (g - 1.0) * ((p0 / pb) ** ((g - 1.0) / g) - 1.0), 0.0))
+    # unchoked: isentropic subsonic exit at pe = pb, linearised very close to p0 = pb.
+    scale, p0_eff = _subsonic_regularization(p0, pb, r1)
+    Me = math.sqrt(max(2.0 / (g - 1.0) * ((p0_eff / pb) ** ((g - 1.0) / g) - 1.0), 0.0))
     Te = T0 / T0_over_T(Me, g)
     return scale * (pb / (R * Te)) * Me * math.sqrt(g * R * Te) * geom.Ae
 
@@ -181,15 +182,22 @@ def solve_nozzle(p0, T0, pb, gas: IdealGas, geom: NozzleGeometry) -> NozzleSolut
 
     if pr > r1:
         # ---- Fully subsonic (venturi) ----
-        Me = math.sqrt(max(2.0 / (g - 1.0) * ((1.0 / pr) ** ((g - 1.0) / g) - 1.0), 0.0))
-        if Me < 1e-6:
+        Me_raw = math.sqrt(max(2.0 / (g - 1.0) * ((1.0 / pr) ** ((g - 1.0) / g) - 1.0), 0.0))
+        if Me_raw < 1e-6:
             # p0 is only a rounding error above pb (e.g. chamber decaying after shutdown)
             return NozzleSolution(regime="No flow", choked=False)
+        scale, p0_eff = _subsonic_regularization(p0, pb, r1)
+        Me_eff = math.sqrt(max(2.0 / (g - 1.0) * ((p0_eff / pb) ** ((g - 1.0) / g) - 1.0), 0.0))
         sol.regime = "Subsonic (unchoked)"
-        sol.Me, sol.pe, sol.p0e = Me, pb, p0
-        sol.Te = T0 / T0_over_T(Me, g)
-        sol.Ve = Me * gas.sound_speed(sol.Te)
-        sol.mdot = pb / (R * sol.Te) * sol.Ve * Ae
+        sol.pe, sol.p0e = pb, p0
+        if scale < 1.0:
+            # match regularized mdot while preserving SSSF energy (h0 = cp*Te + Ve^2/2)
+            u = scale * Me_eff * math.sqrt(T0_over_T(Me_eff, g))
+            Me_eff = math.sqrt(2.0 * u * u / (1.0 + math.sqrt(1.0 + 2.0 * (g - 1.0) * u * u)))
+        sol.Me = Me_eff
+        sol.Te = T0 / T0_over_T(Me_eff, g)
+        sol.Ve = Me_eff * gas.sound_speed(sol.Te)
+        sol.mdot = (pb / (R * sol.Te)) * sol.Ve * Ae
         sol.warnings.append("Throat not choked: nozzle acts as a venturi, no supersonic flow.")
 
     elif pr > r2:
@@ -198,9 +206,18 @@ def solve_nozzle(p0, T0, pb, gas: IdealGas, geom: NozzleGeometry) -> NozzleSolut
         #   (pe/p0e) * (Ae/A*_2) = pb*Ae/(p0*At)   since p0e*A*_2 = p0*At.
         target = pr * eps
         f = lambda M: area_ratio(M, g) / p0_over_p(M, g) - target
-        Me = brentq(f, 1e-8, 1.0 - 1e-10)
-        p0e = pb * p0_over_p(Me, g)
-        M1 = brentq(lambda M: shock_p02_p01(M, g) - p0e / p0, 1.0 + 1e-10, Me_sup + 1e-6)
+        hi_m = 1.0 - 1e-12
+        Me = hi_m if f(hi_m) >= 0.0 else brentq(f, 1e-8, hi_m)
+        p0e = min(pb * p0_over_p(Me, g), p0)
+        g2 = lambda M: shock_p02_p01(M, g) - p0e / p0
+        hi_s = max(Me_sup + 1e-4, 1.0 + 1e-8)
+        # Guard weak-shock stagnation drop smaller than float64 rounding (O((M1 - 1)^3) at eps ~ 1).
+        if g2(1.0) <= 0.0:
+            M1 = 1.0
+        elif g2(hi_s) >= 0.0:
+            M1 = Me_sup
+        else:
+            M1 = brentq(g2, 1.0, hi_s)
         sol.regime = "Normal shock in nozzle"
         sol.shock_area_ratio = area_ratio(M1, g)
         sol.Me, sol.pe, sol.p0e = Me, pb, p0e
