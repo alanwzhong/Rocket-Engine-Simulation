@@ -1,4 +1,5 @@
 import {activities,interact,orbital,orbitData,surface,updateActivity} from "./activities.js";
+import {preview,tunePower} from "./briefings.js";
 import {clamp} from "./program.js";
 const $=id=>document.getElementById(id);
 const control=(key,text)=>`<button data-hold="${key}">${text}</button>`;
@@ -68,8 +69,7 @@ export function operationUI(a) {
     <footer class="opControls" id="opControls">${controls(a)}</footer>`;
 }
 
-export function bindOperation(a,view,finish) {
-  const k=a.kind;
+function bindSliders(a,k,changed=()=>{}) {
   const inputs=[...document.querySelectorAll("[data-tune]")];
   function sync() {
     for(const input of inputs) {
@@ -80,10 +80,23 @@ export function bindOperation(a,view,finish) {
   for(const input of inputs) input.oninput=()=>{
     if(a.burn) return sync();
     const key=input.dataset.tune;
-    a[key]=+input.value;
-    if(k==="power" && a.throttle+a.cool>100) a[key==="cool"?"throttle":"cool"]=100-a[key];
+    if(k==="power") tunePower(a,key,+input.value);
+    else a[key]=+input.value;
     sync();
+    changed();
   };
+  return sync;
+}
+
+export function bindPreview(settings,kind) {
+  const update=()=>{$("forecast").textContent=preview(settings);};
+  bindSliders(settings,kind,update);
+  update();
+}
+
+export function bindOperation(a,view,finish) {
+  const k=a.kind;
+  const sync=bindSliders(a,k);
   for(const button of document.querySelectorAll("[data-hold]")) {
     const name=button.dataset.hold;
     if(name==="action") button.onclick=()=>{if(!a.burn) interact(a);};
@@ -119,7 +132,7 @@ export function bindOperation(a,view,finish) {
     if(orbital.includes(k)) text=trajectory(a);
     else if(k==="moon"||k==="rescue"||k==="dock") {
       text=`${Math.max(0,a.y).toFixed(1)} m · ${(-a.vy).toFixed(1)} m/s closing · ${Math.abs(a.tx-a.x).toFixed(1)} m ${a.x<a.tx?"→":"←"} · ${Math.round(a.fuel)}% fuel`;
-    } else if(k==="entry") text=`Shield ${Math.round(a.heat)}% · Descent ${Math.round(a.score)}% · Keep below 100% heat`;
+    } else if(k==="entry") text=`${Math.max(0,Math.ceil(20-a.t))} s left · Shield ${Math.round(a.heat)}% · Descent ${Math.round(a.score)}%`;
     else if(k==="venus") text=`${Math.round(a.y)} m · ${-a.vy.toFixed(1)} m/s · ${a.load.toFixed(1)} kPa · ${a.shield?"Chute open":a.load<=12?"Deploy now":"Wait for 12 kPa"}`;
     else if(k==="thermal"||k==="power") {
       const thermal=k==="thermal";

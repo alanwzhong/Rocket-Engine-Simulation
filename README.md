@@ -25,6 +25,9 @@ inside the test stand to open the original AME 310 simulator.
 6. Complete the field assignment where offered. Land on the Moon, drill on Mars, aim a Jupiter flyby,
    manage Neptune's power budget, reenter Earth's atmosphere and solve progressively harder problems.
    **Guided demonstration** shows a solution and counts toward completion. Manual runs can earn a precision star.
+   Neptune and Earth include a briefing before launch. After arrival, practice distributing power or setting the
+   entry angle without a timer. **Begin mission** carries those settings into the timed task. **Help** pauses
+   the task and reopens the briefing.
 7. Solve both science questions. Open a hint to see the relevant relationship.
    Equip your reward immediately or fit it later from **Upgrades**. Tap a fitted part to remove it.
 8. Complete ten missions to unlock **Sandbox**. Fly with unlimited fuel or use **Course** to travel between

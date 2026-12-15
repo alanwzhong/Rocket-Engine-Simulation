@@ -144,3 +144,11 @@ dialog:has(#office),dialog:has(#atlas),dialog:has(#replay),dialog:has(#cutaway) 
   #systemAtlas article {padding:10px;width:39%;max-height:100%;overflow:auto}
   #systemAtlas article p {font-size:14px}
 }
+.rehearsal {margin:14px 0;padding:14px;background:#091d36;border:1px solid #467898;border-radius:10px}
+.rehearsal label {display:block;color:#d5eaff;margin-top:10px}
+.rehearsal input {display:block;width:100%;accent-color:#6fe2fc;cursor:pointer;touch-action:none}
+.rehearsal label output {float:right;color:white;font-weight:800}
+#forecast {display:block;margin-top:12px;color:#86ffe1;font-size:15px;line-height:1.3}
+.panel:has(.rehearsal) p,.flightBrief p {font-size:16px;line-height:1.35;margin:10px 0}
+.panel:has(.rehearsal) h2,.flightBrief h2 {margin-bottom:12px}
+.panel:has(.rehearsal) .wide {margin:6px 0}

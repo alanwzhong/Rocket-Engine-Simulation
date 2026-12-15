@@ -1,7 +1,8 @@
 import {agency,stars} from "./agency.js";
 import {atlas} from "./atlas.js";
 import {activity,activities,assignments,itinerary} from "./activities.js";
-import {bindOperation,operationUI} from "./console.js";
+import {briefings,briefingText,prepare} from "./briefings.js";
+import {bindOperation,bindPreview,controls,operationUI} from "./console.js";
 import {newProgram,contracts,vehicleStats,fitTest,debrief,rank} from "./program.js";
 import {newFlight,attachInstruments,instrumentPanel,engineSound} from "./systems.js";
 import {inventory,tint} from "./hardware.js";
@@ -18,7 +19,7 @@ let profile;
 try { profile=JSON.parse(localStorage.getItem(storageKey));save=loadProgress(profile); }
 catch { save=loadProgress(); storage=false; }
 save.program=newProgram(profile?.program,save.completed);
-let flight,operation,wrong=0,precise=true,hum,contract=-1;
+let flight,operation,plan,wrong=0,precise=true,hum,contract=-1;
 let mode="menu", sandbox=false, view, audio, toastTimer, current=0, selection, moving, chosen;
 let exam, course, upgrades=false;
 const nextPart=()=>required.find(i=>!save.fitted[i]);
@@ -374,7 +375,18 @@ function selectWorld(i) {
     ${btn("launch","Launch","rocket","primary")}`;
 }
 
+function preflight() {
+  const kind=itinerary[chosen];
+  if(sandbox || !briefings[kind]) return launch();
+  current=chosen;
+  stage("quiz",`<section class="quiz panel flightBrief"><small>${worlds[chosen].name} · Mission briefing</small>
+    <h2>${activities[kind][0]}</h2>${briefingText(kind)}
+    <sub>You can try the controls after arrival, before the timer starts.</sub>
+    ${btn("depart","Launch","rocket","primary wide")}${btn("map","Mission map","map","quiet")}</section>`);
+}
+
 function launch() {
+  plan=null;
   if(contract<0&&!canFly(save,chosen,sandbox)) return;
   if(!save.mounted) return;
   current=chosen;
@@ -441,16 +453,24 @@ function briefing() {
   const kind=contract>=0?assignments[contract]:itinerary[current];
   if(!kind) {finishTask();return;}
   const [title,detail]=activities[kind];
+  const b=briefings[kind];
+  if(b) plan=prepare(kind,plan);
+  const practice=b?`<p>${b.goal}</p><p>${b.controls}</p>
+    <div class="rehearsal"><small>Try the controls · timer paused</small>
+    ${controls({...plan,kind})}<output id="forecast" aria-live="polite"></output></div>
+    <sub>Begin mission uses these settings. You can still adjust them during flight.</sub>`:"";
   const note=kind==="reserve"?"Budget the upper stage separately. Reach the indicated Δv with at least 12% reserve. Your engine’s vacuum efficiency determines how much propellant you need.":detail;
   stage("quiz",`<section class="quiz panel"><small>${worlds[current].name} · Field assignment</small>
-    <h2>${title}</h2><p>${note}</p>
+    <h2>${title}</h2>${practice||`<p>${note}</p>`}
     ${btn("operate",kind==="mars"?"Deploy rover":kind==="venus"?"Release probe":"Begin mission","play","primary wide")}
     ${btn("guide","Guided demonstration","book","wide")}<sub>Guided runs earn completion and fuel stars.</sub>
     ${btn("map","Mission map","map","quiet")}</section>`);
+  if(b) bindPreview(plan,kind);
 }
 function operate(assist) {
   const kind=contract>=0?assignments[contract]:itinerary[current];
   operation=activity(kind,flight,assist);
+  if(!assist && briefings[kind]) Object.assign(operation,plan);
   stage("operation",header(activities[kind][0],"brief",worlds[current].name)+operationUI(operation));
   bindOperation(operation,view,result=>{
     precise&&=result.precise;
@@ -519,6 +539,10 @@ function check(i) {
 
 function help() {
   if(mode==="operation") {
+    if(briefings[operation.kind]) {
+      panel(activities[operation.kind][0],briefingText(operation.kind)+btn("close","Resume","play","wide"),"Mission briefing");
+      return;
+    }
     panel(activities[operation.kind][0],`<p>${activities[operation.kind][1]}</p>
       <p>Use the on-screen controls or WASD. Use the back arrow to see the guided demonstration.</p>${btn("close","Resume","play","wide")}`);
     return;
@@ -554,7 +578,7 @@ function pause() {
 }
 
 const actions={
-  menu,help,settings,pause,close,build,launch,
+  menu,help,settings,pause,close,build,launch:preflight,depart:launch,
   agency:()=>office(),atlas:()=>atlas({stage,header,save,sandbox,selected:chosen,select:i=>{chart();selectWorld(i);}}),
   visit:()=>{if(view.orbiting>=0) {current=view.orbiting;arrival();}},
   brief:briefing,operate:()=>operate(false),guide:()=>operate(true),

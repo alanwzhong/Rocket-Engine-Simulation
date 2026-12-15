@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {activities, activity, interact, orbitData, updateActivity} from "../viz/orbital/activities.js";
+import {prepare, preview, tunePower} from "../viz/orbital/briefings.js";
 import {cameraDepth, crossing, rowDepth, rowSpacing} from "../viz/orbital/crossing.js";
 import {attempt, available, canFly, fit, loadProgress, missions, mount, required, worlds} from "../viz/orbital/expedition.js";
 import {blueprint, debrief, diagnose, fitTest, loadDesign, newProgram, research, vehicleStats} from "../viz/orbital/program.js";
@@ -386,5 +387,38 @@ test("mass and balance affect lane changes while even a heavy build can clear ev
       outcome = run.tick(.05);
     }
     assert.equal(outcome, "clear");
+  }
+});
+
+test("Neptune rehearsal keeps a 100 W budget and transfers settings without starting the clock", () => {
+  const plan = prepare("power");
+  tunePower(plan, "cool", 80);
+  assert.equal(plan.throttle, 20);
+  assert.match(preview(plan), /upload stalled/);
+  tunePower(plan, "throttle", 35);
+  assert.equal(plan.cool, 65);
+  tunePower(plan, "cool", 30);
+  assert.match(preview(plan), /Science 35 W · cabin steady/);
+  const run = Object.assign(activity("power"), plan);
+  assert.equal(run.t, 0);
+  for(let i=0; i<360; i++) updateActivity(run, .05);
+  assert.ok(run.done && !run.failed);
+  assert.equal(run.heat, 60);
+});
+
+test("Earth rehearsal forecasts agree with constant-angle descents", () => {
+  for(const angle of [8, 14, 16, 24, 37, 38, 55]) {
+    const plan = prepare("entry", {angle});
+    const run = Object.assign(activity("entry"), plan);
+    for(let i=0; i<1300; i++) updateActivity(run, 1/60);
+    if(run.done) {
+      // The live run finishes on the next frame, while the preview uses continuous time.
+      const forecast = preview(plan).match(/final heat (\d+)%/);
+      assert.ok(forecast && Math.abs(Number(forecast[1])-run.heat)<1);
+    } else if(run.failed.includes("overheated")) assert.match(preview(plan), /Too steep/);
+    else {
+      assert.match(run.failed, /skipped/);
+      assert.match(preview(plan), /Too shallow/);
+    }
   }
 });
