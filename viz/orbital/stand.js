@@ -1,3 +1,5 @@
+import {faults,diagnose} from "./program.js";
+import {cutaway} from "./section.js";
 import {hardware, parts, ready} from "./expedition.js";
 import {inventory, mountTray, trayMarkup} from "./hardware.js";
 
@@ -11,15 +13,18 @@ const metrics=[
 ];
 const $=id=>document.getElementById(id);
 
-function graph(result) {
+function graph(result,previous) {
   const {time,trace}=result;
-  const high=Math.max(1,...trace), low=Math.min(0,...trace);
+  const reference=previous?.trace||[];
+  const high=Math.max(1,...trace,...reference), low=Math.min(0,...trace,...reference);
+  const baseline=reference.map((v,i)=>[16+previous.time[i]/previous.time.at(-1)*326,92-78*(v-low)/(high-low)].join(",")).join(" ");
   const points=time.map((t,i)=>[16+t/time.at(-1)*326,92-78*(trace[i]-low)/(high-low)]);
   const d=points.map(p=>p.join(",")).join(" ");
   return `<div class="plotTitle">Thrust · kN <span>Peak ${high.toFixed(2)}</span></div>
     <svg viewBox="0 0 360 118" class="trace" role="img" aria-label="Thrust over the simulated burn">
       <path d="M16 14H342 M16 53H342 M16 92H342" stroke="#456280" fill="none" stroke-dasharray="4 4"/>
       <polygon points="16,92 ${d} 342,92" fill="#48d9f521"/>
+      <polyline points="${baseline}" stroke="#ffb566" stroke-width="2" stroke-dasharray="5 4" fill="none"/>
       <polyline points="${d}" stroke="#60edff" stroke-width="2.5" fill="none"/>
       <g fill="#b6d2ed" font-size="13"><text x="12" y="110">0 s</text><text x="308" y="110">${time.at(-1)} s</text></g>
     </svg>`;
@@ -53,9 +58,21 @@ function report(run,previous,items,catalog) {
     else if(changed[0]==="ratio") insight="Changing exit area also changes exit pressure. Look for a pressure close to ambient.";
     else if(changed[0]?.endsWith("Valve")) insight="Check O/F and chamber temperature together. The hottest mixture need not give the highest specific impulse.";
   }
-  return `<small>Settled burn · ${run.settings.altitude} km</small><h3>${regime}</h3>
-    ${graph(run)}
-    ${previous?`<p class="delta">Changes vs. previous run · ${summary(previous.settings,items)}</p>`:""}
+  const diagnostics=[];
+  if(values.wall>values.wallLimit) diagnostics.push("Overheating · wall above material limit. Check cooling or try a different liner.");
+  if(values.exit<values.ambient*.6) diagnostics.push("Overexpanded · try a smaller bell at this pressure.");
+  if(values.pressure<30) diagnostics.push("Low chamber pressure · compare your valves and feed pressure with stock.");
+  if(values.pump>110) diagnostics.push("High pump demand · compare bearing efficiency at the same settings.");
+  return `<button class="primary" id="applyTest">Apply to rocket</button>
+    <sub>Launch ${(run.flight.thrust/1000).toFixed(2)} kN · Vacuum ${run.flight.vacIsp.toFixed(1)} s Isp</sub>
+    ${run.diagnosis?`<p class="diagnostic">${run.diagnosis}</p>`:""}
+    ${run.outcome?`<p class="diagnostic">${run.outcome}</p>`:""}
+    <small>Settled burn · ${run.settings.altitude} km</small><h3>${regime}</h3>
+    ${graph(run,previous)}
+    ${previous?"<sub>Blue · current burn &nbsp; Orange · reference burn</sub>":""}
+    <p class="diagnostic">${diagnostics.join(" ")||"Nominal · no wall, pressure or pump alerts at this test point."}</p>
+    ${run.flight.wall>run.flight.limit?'<p class="warning">Launch temperature exceeds the wall limit. Monitor heat in flight.</p>':""}
+    ${previous?`<p class="delta">Changes vs. reference · ${summary(previous.settings,items)}</p>`:""}
     ${insight?`<p>${insight}</p>`:""}
     <div class="results">${rows}</div>
     <p>${values.exit>values.ambient?"Exit pressure exceeds ambient. The plume keeps expanding outside the nozzle.":"Outside pressure opposes the exhaust. Compare a smaller area ratio at this altitude."}</p>
@@ -65,7 +82,7 @@ function report(run,previous,items,catalog) {
 
 export function testStand(context) {
   const {save,post,btn,header,stage,catalog,notify}=context;
-  let settings, last=null, pending=null, items, tray;
+  let settings, last=null, pending=null, items, tray, target=null;
   const mobile=()=>matchMedia("(max-width: 850px) and (min-height: 551px)").matches;
   function showTab(tab) {
     const bench=$("bench");
@@ -97,20 +114,30 @@ export function testStand(context) {
     context.view.preview(settings,settings.upgrades.map(id=>items.get(id)));
     $("benchSpec").textContent=settings.fuel+" · "+settings.altitude+" km · base ratio "+settings.ratio;
     const dirty=last && JSON.stringify(settings)!==JSON.stringify(last.settings);
+    if($("applyTest")) $("applyTest").disabled=!!dirty||!!pending;
     $("dirty").textContent=dirty ? "Settings changed · run again" : "";
     if(last && !pending) $("status").textContent=(dirty?"Previous":"Burn complete")+" · "+last.values.thrust.toFixed(2)+" kN";
   }
 
-  function open(reset=false) {
+  function open(reset=false,change=null,challenge=-1) {
     items=inventory(catalog,save);
-    settings=reset ? {...defaults,upgrades:[]} : {...(settings||defaults),
+    const custom=save.program.engine?.settings;
+    settings=reset ? {...defaults,upgrades:[]} : custom?structuredClone(custom):{...defaults,
       upgrades:hardware.filter(i=>save.fitted[i]).map(i=>parts[i][3])};
+    const fault=faults[challenge];
+    if(fault) Object.assign(settings,fault.preset);
+    if(change) {
+      const id=parts[change.i][3],slot=items.get(id).slot;
+      settings.upgrades=settings.upgrades.filter(k=>items.get(k).slot!==slot);
+      if(change.value) settings.upgrades.push(id);
+    }
     const range=(key,name,min,max)=>`<label>${name}<output id="out-${key}"></output>
       <input id="bench-${key}" type="range" min="${min}" max="${max}" value="${settings[key]}"></label>`;
     const tab=(id,label)=>`<button data-tab="${id}">${label}</button>`;
     const tabs=tab("tray","Parts tray")+tab("conditions","Conditions");
     const resultTabs=tab("fitted","Fitted")+tab("results","Results");
     stage("stand",`${header("Combustion lab","build","Engine test stand")}
+      <button id="cutQuick">Cutaway</button>
       <div id="engineTarget"><span id="dropHint"></span></div>
       <div class="bench" id="bench" data-left="tray" data-right="fitted" data-visible="left">
       <div class="benchTabs mobileTabs">${tabs}${resultTabs}</div>
@@ -118,13 +145,24 @@ export function testStand(context) {
       ${trayMarkup(catalog)}
       <div id="conditions"><small>${ready(save)?"Your engine":"Stock engine preview"}</small>
       <h3>Test conditions</h3>
+      ${fault?`<p class="diagnostic">${fault.name} · ${fault.goal} Use methane at sea level.</p>`:""}
       <label>Propellants<select id="bench-fuel"><option value="methane">LOX / Methane</option>
         <option value="hydrogen">LOX / Hydrogen</option><option value="kerosene">LOX / Kerosene</option></select></label>
       ${range("altitude","Earth altitude",0,86)}
       ${range("fuelValve","Fuel valve",55,100)}${range("oxygenValve","Oxygen valve",55,100)}
       ${range("ratio","Base area ratio",3,12)}
       <label><input type="checkbox" id="bench-cooling" ${settings.cooling?"checked":""}> Regenerative cooling</label>
-      <p>Lab parts and settings are temporary. Use the hangar to equip unlocked flight hardware.</p>
+      <label>Predict the next burn<select id="prediction">
+        <option value="">No prediction</option><option value="up">Higher thrust than last run</option>
+        <option value="down">Lower thrust than last run</option><option value="match">Match pinned curve within 2%</option>
+      </select></label>
+      <button id="pin" class="wide" ${last?"":"disabled"}>Pin last burn as target</button>
+      <p>Change one part, predict its effect, then test fire. Choose Apply to rocket in Results to fly this engine. Altitude only affects the bench test.</p>
+      <label>Diagnostics · 1 RP each<select id="faultCase">
+        ${faults.map((f,i)=>`<option value="${i}" ${challenge===i?"selected":""}>${f.name}${save.program.diagnosed.includes(i)?" · solved":""}</option>`).join("")}
+      </select></label>
+      <button class="wide" id="loadCase">Load fault and test</button>
+      <p>Replaces the bench setup. Fix the fault and test again. Your rocket stays unchanged until you apply the results.</p>
       ${btn("lab","Full simulator","lab","wide")}</div></aside>
       <aside class="report"><div class="benchTabs">${resultTabs}</div>
         <div id="fitted"><div class="fitTitle"><h3>Test hardware</h3><small id="fittedCount"></small></div>
@@ -143,6 +181,21 @@ export function testStand(context) {
       }});
     $("bench-fuel").value=settings.fuel;
     $("conditions").oninput=refresh;
+    $("cutQuick").onclick=()=>cutaway(context.panel,settings,JSON.stringify(settings)===JSON.stringify(last?.settings)?last:null);
+    $("loadCase").onclick=()=>{
+      open(true,null,+$("faultCase").value);
+      showTab("conditions");
+      fire();
+    };
+    $("bench").dataset.challenge=challenge;
+    $("pin").onclick=()=>{
+      target=last;
+      $("prediction").value="match";
+      notify("Target pinned · change the setup and match its thrust curve");
+    };
+    $("report").onclick=e=>{
+      if(e.target.id==="applyTest"&&!pending&&last) context.apply(last);
+    };
     refresh();
     if(pending) busy(true);
   }
@@ -151,13 +204,21 @@ export function testStand(context) {
     document.querySelectorAll(".setup input,.setup select,[data-action=fire],[data-action=resetStand]")
       .forEach(el=>el.disabled=active);
     tray.paint();
+    $("loadCase").disabled=active;
+    $("pin").disabled=active||!last;
+    if($("applyTest")) $("applyTest").disabled=active || JSON.stringify(settings)!==JSON.stringify(last?.settings);
     $("status").textContent=active?"Simulating burn…":"Ready for ignition";
   }
 
   function fire() {
     if(pending) return;
     const id=Date.now().toString(36);
-    pending={id,settings:read()};
+    const guess=$("prediction").value;
+    if(guess && (!last||guess==="match"&&!target)) {
+      notify(guess==="match"?"First pin a reference burn in Conditions.":"First run a baseline with No prediction.");
+      return;
+    }
+    pending={id,settings:read(),guess,challenge:+$("bench").dataset.challenge};
     busy(true);
     post("streamlit:setComponentValue",{value:{type:"fire",...pending},dataType:"json"});
     setTimeout(()=>{if(pending?.id===id) finish({id,error:"The lab did not respond. Check the Streamlit connection and retry."});},15000);
@@ -165,7 +226,7 @@ export function testStand(context) {
 
   function finish(result) {
     if(!pending || result?.id!==pending.id) return;
-    const tested=pending.settings;
+    const {settings:tested,guess,challenge}=pending;
     pending=null;
     if(!$("report")) return;
     busy(false);
@@ -174,7 +235,27 @@ export function testStand(context) {
       return;
     }
     const run={...result,settings:tested};
-    $("report").innerHTML=report(run,last,items,catalog);
+    if(faults[challenge]) {
+      run.diagnosis=diagnose(save.program,challenge,run);
+      context.persist();
+      if(save.program.diagnosed.includes(challenge)) {
+        $("faultCase").options[challenge].textContent=faults[challenge].name+" · solved";
+      }
+    }
+    const reference=guess==="match"?target:last;
+    if(guess && reference) {
+      const delta=run.values.thrust-reference.values.thrust;
+      const error=Math.sqrt(run.trace.reduce((sum,v,i)=>sum+(v-reference.trace[i])**2,0)/run.trace.length);
+      const percent=100*error/Math.max(.01,...reference.trace);
+      const different=JSON.stringify(tested)!==JSON.stringify(reference.settings);
+      const ok=guess==="match"?percent<=2&&different:guess==="up"?delta>.001:delta<-.001;
+      run.outcome=(ok?"Prediction correct! ":"Try again. ")+(guess==="match"?
+        `Curve error ${percent.toFixed(2)}% of peak. Match within 2% using a different setup.`:
+        `Thrust changed by ${delta.toFixed(3)} kN.`);
+      if(ok) context.prediction();
+    }
+    $("pin").disabled=false;
+    $("report").innerHTML=report(run,reference,items,catalog);
     showTab("results");
     $("report").scrollTop=0;
     last=run;
@@ -185,7 +266,7 @@ export function testStand(context) {
   window.addEventListener("message",e=>{
     if(e.source===parent && e.data?.type==="streamlit:render") finish(e.data.args?.stand);
   });
-  return {open,fire,clear(){last=settings=pending=null;}};
+  return {open,fire,clear(){last=settings=pending=target=null;}};
 }
 
 function intro() {

@@ -22,7 +22,7 @@ from core.nozzle import NozzleGeometry
 
 
 FUELS = {"methane": "LOX / Methane", "hydrogen": "LOX / Hydrogen", "kerosene": "LOX / RP-1 (kerosene)"}
-# Only the five campaign rewards participate in the flight ratings table.
+# Precompute the five hangar rewards. Custom designs receive ratings with each test fire.
 UPGRADES = {"pump", "film", "extension", "bearings", "injector"}
 CATALOG = json.loads(Path(__file__).with_name("stand_parts.json").read_text(encoding="utf-8"))
 _OPTIONS = {item["id"]: (slot, item["value"]) for slot, group in CATALOG.items() for item in group["items"]}
@@ -92,18 +92,33 @@ def fire_engine(settings):
         raise ValueError("No valid operating point")
     return {"values": {name: float(value) for name, value in metrics.items()},
             "time": result.t.round(5).tolist(), "trace": (result.thrust / 1000).round(4).tolist(),
-            "regime": result.regime[k], "warnings": result.warnings}
+            "regime": result.regime[k], "warnings": result.warnings, "flight": flight_profile(cfg)}
+
+
+def flight_profile(cfg):
+    """Rate the same engine at both flight endpoints, independently of the test altitude."""
+    sea = steady_operating_point(replace(cfg, ambient_pressure=pressure(0)))
+    vacuum = steady_operating_point(replace(cfg, ambient_pressure=0.0))
+    jacket = sea["jacket"]
+    profile = {
+        "thrust": sea["nozzle"].thrust, "isp": sea["isp_system"],
+        "vacuum": vacuum["nozzle"].thrust, "vacIsp": vacuum["isp_system"],
+        "pump": sea["pump_power"] / 1000, "pressure": sea["p_c"] / 1e5,
+        "wall": np.max(jacket.T_wg) if jacket is not None else sea["T_c"],
+        "limit": cfg.jacket.T_wall_limit, "drop": jacket.dp / 1e5 if jacket is not None else 0,
+    }
+    if not all(math.isfinite(x) for x in profile.values()):
+        raise ValueError("No valid flight rating")
+    return {key: float(value) for key, value in profile.items()}
 
 
 @lru_cache(maxsize=1)
 def launch_ratings():
-    """Cache sea-level ratings for every combination of the five optional engine components."""
+    """Cache launch and vacuum ratings for all combinations of the five hangar upgrades."""
     ratings = {}
     for count in range(len(UPGRADES) + 1):
         for options in combinations(sorted(UPGRADES), count):
             cfg = stand_config({"fuel": "methane", "fuelValve": 100, "oxygenValve": 100, "ratio": 8,
                                 "altitude": 0, "upgrades": list(options)})
-            point = steady_operating_point(cfg)
-            ratings[",".join(options)] = {"thrust": float(point["nozzle"].thrust),
-                                          "isp": float(point["isp_system"])}
+            ratings[",".join(options)] = flight_profile(cfg)
     return ratings

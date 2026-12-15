@@ -5,6 +5,9 @@ import {hardware, parts, ready, required, worlds} from "./expedition.js";
 import {cameraDepth, laneWidth} from "./crossing.js";
 import {debrisField} from "./debris.js";
 import {makePortraits, partCopy} from "./portraits.js";
+import {fieldwork,personalize} from "./fieldwork.js";
+import {surface} from "./activities.js";
+import {updateShip} from "./systems.js";
 import {tint} from "./hardware.js";
 
 const v = (x=0,y=0,z=0) => new T.Vector3(x,y,z);
@@ -12,7 +15,7 @@ const clamp = T.MathUtils.clamp;
 const smooth = x => T.MathUtils.smoothstep(x,0,1);
 const night = new T.Color(0x06112a);
 
-export function createView(canvas, save, onArrival, onAttach, onCrossing, rating) {
+export function createView(canvas, save, onArrival, onAttach, onCrossing, rating, onFault, sound, discover) {
   const renderer = new T.WebGLRenderer({canvas,antialias:true,alpha:false});
   renderer.setPixelRatio(Math.min(devicePixelRatio,1.75));
   const scene = new T.Scene();
@@ -20,6 +23,8 @@ export function createView(canvas, save, onArrival, onAttach, onCrossing, rating
   const room = hangar(scene);
   const pad = launchSite(scene);
   const ship = vehicle(scene);
+  const fieldScene=fieldwork(scene), style=personalize(ship);
+  let trip,job;
   let portrait, placement=null;
   const hologram=new T.MeshPhongMaterial({color:0x76dcff,emissive:0x237cbb,transparent:true,
     opacity:.72,depthWrite:false,depthTest:false});
@@ -104,6 +109,8 @@ export function createView(canvas, save, onArrival, onAttach, onCrossing, rating
     highlight(null);
     const prev=mode;
     mode=next;
+    sound(0);
+    fieldScene.root.visible=false;
     free=sandbox;
     keys.clear();
     paused=false;
@@ -114,7 +121,7 @@ export function createView(canvas, save, onArrival, onAttach, onCrossing, rating
     replay=null;
     pad.visible=false;
     ship.root.visible=room.visible || mode==="flight" || field.root.visible;
-    space.sky.visible=["map","flight","quiz","reward","crossing"].includes(mode);
+    space.sky.visible=["map","flight","quiz","reward","crossing","operation"].includes(mode);
     space.restore();
     dust.visible=false;
     camera.zoom=1;
@@ -138,7 +145,7 @@ export function createView(canvas, save, onArrival, onAttach, onCrossing, rating
       scene.fog=new T.FogExp2(0x172d4a,.044);
       if(prev!=="build") { zoom=1; yaw=-.31; tilt=.13; }
     }
-    if(mode==="flight" && prev!=="flight") {
+    if(mode==="flight") {
       elapsed=0;
       position.set(0,0,0);
       speed=0;
@@ -149,8 +156,17 @@ export function createView(canvas, save, onArrival, onAttach, onCrossing, rating
   }
 
   function sync(part=-1, mount=false) {
+    style.apply(save.program);
     ship.dress();
     ship.slots.forEach((p,i)=>{p.visible=save.fitted[i];p.scale.setScalar(1);});
+    if(save.program.engine && ready(save) && mode!=="stand") {
+      const {settings}=save.program.engine;
+      const options=rating().options;
+      ship.dress(options);
+      for(const i of hardware) ship.slots[i].visible=!!options[parts[i][3]];
+      ship.slots[1].visible=settings.cooling;
+      sizeBell(settings,options);
+    }
     if(part>=0 || mount) {
       fitting=part;
       attaching=mount;
@@ -224,8 +240,10 @@ export function createView(canvas, save, onArrival, onAttach, onCrossing, rating
       thrust=true;
       heading.negate();
       orbiting=-1;
+      const visit=document.getElementById("visit");
+      if(visit) visit.hidden=true;
     }
-    const turn=save.fitted[3] ? 1.35 : 1;
+    const turn=(save.fitted[3] ? 1.35 : 1)*trip.stats.agility;
     const azimuth=Math.atan2(heading.x,-heading.z)+dx*turn;
     const pitch=clamp(Math.asin(heading.y)+dy*turn,-1.52,1.52);
     heading.set(Math.sin(azimuth)*Math.cos(pitch),Math.sin(pitch),-Math.cos(azimuth)*Math.cos(pitch));
@@ -242,7 +260,25 @@ export function createView(canvas, save, onArrival, onAttach, onCrossing, rating
     elapsed+=dt;
     const launch=elapsed<5;
     const burn=elapsed>2 && (launch || (thrust && orbiting<0));
-    const boost=keys.has("Space");
+    const f=trip;
+    if(launch && auto===f.manual) {
+      auto=!f.manual;
+      document.querySelector('[data-action="pilot"]').classList.toggle("active",auto);
+    }
+    updateShip(f,dt,burn,keys.has("Space"),launch,!burn || !f.throttle);
+    if(f.fault) {onFault(f.fault);return;}
+    const boost=f.boost;
+    f.render();
+    sound(f.power);
+    ship.root.visible=!f.cockpit;
+    style.stage.visible=!f.stage||f.separation<1.25;
+    style.stage.position.set(f.separation*1.8,-f.separation*8,0);
+    style.stage.rotation.z=f.separation*.75;
+    const engine=f.stats;
+    if(f.samples.length<650 && elapsed>=f.samples.length*.12) {
+      f.samples.push([+elapsed.toFixed(2),position.x,launch?f.alt*.05:position.y,position.z,
+        Math.round(f.fuel/engine.fuel*100),Math.round(f.heat),f.throttle]);
+    }
     const target=space.bodies[destination];
     const label=document.getElementById("stage");
     const hud=document.getElementById("hud");
@@ -251,21 +287,25 @@ export function createView(canvas, save, onArrival, onAttach, onCrossing, rating
     dial.hidden=launch;
     pad.visible=launch;
     space.sky.visible=!launch;
-    exhaust.visible=burn;
+    exhaust.visible=burn&&f.power>0;
     ship.flames.forEach((p,i)=>{
-      p.visible=burn;
-      p.scale.y=(i ? .53 : 1)*(boost?1.7:1)*(1+.11*Math.sin(time*41));
+      p.visible=burn&&f.power>0;
+      p.scale.y=(i ? .53 : 1)*f.power*(1+.11*Math.sin(time*41));
     });
     dust.visible=!launch && speed>1;
     if(launch) {
       const t=Math.max(0,elapsed-2);
-      // Short constant-mass vertical climb, then a time cut to arcade transfer flight.
-      const engine=rating();
-      const acceleration=engine ? engine.thrust/1000-9.80665 : 8;
-      const alt=.5*acceleration*t*t;
-      ship.root.position.y=alt;
+      const alt=f.alt,acceleration=f.acceleration||0;
+      ship.root.position.set(f.offset,alt,0);
+      ship.root.rotation.z=-f.pitch*Math.PI/180;
       camera.position.set(7,alt+1.9+t*1.75,11+t*1.8);
-      camera.lookAt(0,alt,0);
+      camera.position.x+=f.offset;
+      camera.lookAt(f.offset,alt,0);
+      if(f.cockpit) {
+        camera.position.set(f.offset,alt+2,0);
+        camera.lookAt(f.offset+Math.sin(f.pitch*Math.PI/180),alt+3,-.35);
+      }
+      if(save.motion && t>0) camera.position.x+=.055*Math.sin(t*49)*f.power;
       scene.background.set(0x74c6ff).lerp(night,smooth(t/3));
       smoke.forEach((p,i)=>{
         const age=(t+i*.13)%1.9;
@@ -310,9 +350,10 @@ export function createView(canvas, save, onArrival, onAttach, onCrossing, rating
       const q=new T.Quaternion().setFromUnitVectors(heading,look);
       heading.applyQuaternion(new T.Quaternion().slerp(q,Math.min(1,dt*5))).normalize();
     }
-    const velocity=24*(save.fitted[4]?1.25:1)*(save.fitted[7]?1.3:1)*(boost?(save.fitted[5]?3:2):1);
-    const braking=auto ? Math.max(5,Math.min(velocity,(distance-5)*2.3)) : velocity;
-    speed=T.MathUtils.damp(speed,burn?braking:0,5,dt);
+    const performance=clamp(engine.vacuum/19838*1000/engine.mass,.55,1.6)*(f.damage?.63:1)*(f.stage?1:.8);
+    const velocity=24*performance*(f.throttle/100)*(save.fitted[4]?1.25:1)*(save.fitted[7]?1.3:1)*(boost?(save.fitted[5]?3:2):1);
+    const braking=auto ? Math.min(velocity,Math.max(5,(distance-5)*2.3)) : velocity;
+    speed=T.MathUtils.damp(speed,burn&&f.throttle?braking:speed,burn?5:.01,dt);
     position.addScaledVector(heading,speed*dt);
     for(const [i,b] of space.bodies.entries()) {
       const away=v().subVectors(position,b.position);
@@ -322,6 +363,7 @@ export function createView(canvas, save, onArrival, onAttach, onCrossing, rating
         if(!free) {onArrival(); return;}
         if(destination!==i) document.querySelector("header h2").textContent=worlds[i].name;
         orbiting=destination=i;
+        discover(i);
         tangent.crossVectors(away,Math.abs(away.clone().normalize().y)>.95 ? v(1,0,0) : up).normalize();
         heading.copy(away).normalize().negate();
         thrust=false;
@@ -344,6 +386,11 @@ export function createView(canvas, save, onArrival, onAttach, onCrossing, rating
       camera.position.copy(position).addScaledVector(heading,-7.6).addScaledVector(localUp,2.55);
       camera.lookAt(position.clone().addScaledVector(heading,3.3));
     }
+    if(f.cockpit) {
+      camera.position.copy(position);
+      camera.lookAt(position.clone().add(heading));
+    }
+    if(save.motion && boost) camera.position.addScaledVector(right,.034*Math.sin(time*55));
     camera.updateMatrixWorld();
     space.stars.position.copy(position);
     if(dust.visible) {
@@ -387,10 +434,14 @@ export function createView(canvas, save, onArrival, onAttach, onCrossing, rating
       !!options[parts[i][3]]));
     ship.slots[1].visible=settings.cooling;
     ship.flames[0].visible=exhaust.visible=false;
+    sizeBell(settings,options);
+    ship.flames[0].children.forEach((m,i)=>m.material.color.set([0xff6814,0xffbf32,0xfffbed][i]));
+  }
+
+  function sizeBell(settings,options) {
     ship.slots[2].scale.x=ship.slots[2].scale.z=Math.sqrt(settings.ratio/8);
     ship.slots[10].scale.x=ship.slots[10].scale.z=
       ship.slots[2].scale.x*Math.sqrt((options.extension?.value || 2)/2);
-    ship.flames[0].children.forEach((m,i)=>m.material.color.set([0xff6814,0xffbf32,0xfffbed][i]));
   }
 
   function stand() {
@@ -464,7 +515,15 @@ export function createView(canvas, save, onArrival, onAttach, onCrossing, rating
     if(mode==="stand") stand();
     if(mode==="crossing" && course) crossing(dt);
     if(mode==="flight") flight(dt);
-    if(mode==="quiz" || mode==="reward") {
+    if(mode==="operation" && job) {
+      job.frame(dt);
+      if(mode==="operation" && (surface.includes(job.kind) || ["entry","venus"].includes(job.kind))) {
+        fieldScene.root.visible=true;
+        fieldScene.draw(job,ship,camera,space,destination);
+        sound(job.firing?.8:job.kind==="entry"?.32:0);
+      }
+    }
+    if(mode==="quiz" || mode==="reward" || mode==="operation"&&!fieldScene.root.visible) {
       camera.position.set(0,0,12);
       camera.lookAt(0,0,0);
       space.bodies.forEach((b,i)=>{
@@ -521,11 +580,19 @@ export function createView(canvas, save, onArrival, onAttach, onCrossing, rating
     portrait(index) {return portrait(index);},
     replay(run) {replay={...run,start:time};},
     crossing(run) {course=run;hudPassed=hudLane=-1;},
-    pause(value) {paused=value;keys.clear();},
+    takeoff(f) {trip=f;},
+    operation(a) {job=a;},
+    pause(value) {paused=value;keys.clear();if(value) sound(0);},
     get destination() {return destination;},
     get ready() {return elapsed>=5;},
+    get orbiting() {return orbiting;},
     togglePilot() {
-      if(elapsed<5) return;
+      if(elapsed<5) {
+        trip.manual=!trip.manual;
+        auto=!trip.manual;
+        document.querySelector('[data-action="pilot"]').classList.toggle("active",auto);
+        return;
+      }
       if(orbiting>=0) steer(0,0);
       else auto=!auto;
     },

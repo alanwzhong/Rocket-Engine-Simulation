@@ -4,7 +4,7 @@ export const cameraDepth=12;
 export const laneWidth=3.7;
 export const rowDepth=(distance,index)=>distance-(index+1)*rowSpacing;
 
-export function crossing(gates, mission, assist=false) {
+export function crossing(gates, mission, assist=false, agility=1) {
   const spacing=(3.25-mission*.105)*(assist?1.6:1);
   const speed=rowSpacing/spacing;
   let lane=0, x=0, passed=0, elapsed=0, result=null;
@@ -22,7 +22,7 @@ export function crossing(gates, mission, assist=false) {
     tick(dt) {
       if(result) return result;
       elapsed+=dt;
-      x+=Math.sign(lane-x)*Math.min(Math.abs(lane-x),dt*3.2);
+      x+=Math.sign(lane-x)*Math.min(Math.abs(lane-x),dt*3.2*agility);
       if(passed===gates.length) {
         if(rowDepth(elapsed*speed,passed-1)>cameraDepth+2) result="clear";
         return result;

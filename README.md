@@ -14,14 +14,21 @@ inside the test stand to open the original AME 310 simulator.
    A blue preview shows where the part goes and turns green when you can release it. You can also tap to fit it.
    Drag the model to rotate it. Use the wheel or zoom buttons to inspect it.
 2. Drag the engine up to the hull or select **Attach engine**. Open the **Mission map**, choose the Moon and launch.
-3. Autopilot steers by default. Drag or use WASD to steer manually. **Pilot** restores automatic steering.
-   **Thrust** switches power on or off. Hold Space or **Boost** to speed up. Escape opens the pause menu.
-4. Steer through the turquoise gaps at Jupiter, Saturn, Earth, Uranus and Pluto. Use A/D, the arrow keys,
-   the onscreen buttons or a swipe. A collision lets you retry that section at normal or reduced speed.
-5. Solve both questions at each destination. Open a hint to see the relevant relationship.
-   Equip your reward immediately or fit it later from **Upgrades** in the hangar. Tap a fitted part to remove it.
-6. Complete ten missions to unlock **Sandbox**. Fly freely or use **Course** to travel between 11 destinations.
-   Steer to leave orbit.
+   The **Atlas** shows the worlds in 3D and previews a schematic route to each one.
+3. The pilot handles pitch, staging and steering by default. Adjust launch pitch to take over staging.
+   Press **Stage** when it lights up. Use **Cockpit** or **Chase** to change the view.
+4. In space, drag or use WASD to steer. **Pilot** toggles automatic steering. **Thrust** toggles engine power.
+   Hold Space or **Boost** to use battery power for extra speed. Coast to cool down, recharge or repair a hot pump.
+   Escape opens the pause menu.
+5. Steer through turquoise gaps at Jupiter, Saturn, Earth, Uranus and Pluto. Use A/D, the arrow keys,
+   onscreen buttons or a swipe. A collision lets you retry that crossing at normal or reduced speed.
+6. Complete the field assignment where offered. Land on the Moon, drill on Mars, aim a Jupiter flyby,
+   manage Neptune's power budget, reenter Earth's atmosphere and solve progressively harder problems.
+   **Guided demonstration** shows a solution and counts toward completion. Manual runs can earn a precision star.
+7. Solve both science questions. Open a hint to see the relevant relationship.
+   Equip your reward immediately or fit it later from **Upgrades**. Tap a fitted part to remove it.
+8. Complete ten missions to unlock **Sandbox**. Fly with unlimited fuel or use **Course** to travel between
+   13 destinations. **Explore** starts a local activity where available. Steer to leave orbit.
 
 | Tier | Destinations | Concepts |
 |---|---|---|
@@ -31,14 +38,28 @@ inside the test stand to open the original AME 310 simulator.
 | Engineer | Mercury and Venus | Heat transfer, solar power, aerodynamic loading and pressure losses |
 | Expert | Uranus and Pluto | Plane changes, power budgets, the rocket equation and reserves |
 
-The game saves the build, completed missions and preferences in the current browser on the current site.
-Players who finished the original five missions keep sandbox access. **Settings** includes a reset option.
-In-flight position and temporary lab experiments reset when you reload.
+## Space agency
+
+Open **Agency** in the assembly hangar.
+
+- **Designs** lets you choose a body, paint and flag. Save up to 12 blueprints, duplicate one and compare its
+  mass, balance, specific impulse and thrust-to-weight ratio with the original. A body purchase unlocks it permanently.
+- **Research** spends credits and research points on steering, cooling, mass, tank capacity and fuel economy.
+- **Contracts** adds satellite insertion, crew rescue, cargo docking and a lightweight launch challenge.
+  Completing Jupiter opens a Europa ice survey. Completing Saturn opens a Titan drone flight.
+  These are optional and leave the campaign sequence intact.
+- **Logbook** replays sampled paths and telemetry from the last 20 completed campaign and contract flights.
+  Earn one star for finishing, one for retaining 40% of transfer fuel and one for precision without damage or
+  wrong answers. **Discoveries** records facts about explored worlds.
+
+Builds, campaign progress, agency records and preferences save in this browser on this site. Use the same
+host and port to return to a save. Players who finished the original five missions retain sandbox access.
+**Settings** includes a reset option. In-flight position and unapplied experiments reset on reload.
 
 ## Run a combustion experiment
 
-Open **Combustion lab** from the main menu or the hangar. The stand uses a stock chemical engine while
-you assemble the six base parts. It includes your fitted engine upgrades when you enter from the hangar.
+Open **Combustion lab** from the main menu or hangar. The stand starts with the current engine configuration.
+Use **Cutaway** to pause the flow animation or trace the cooling jacket.
 
 1. Select **Test fire** at sea level. The model solves ignition, steady operation and shutdown over 2.5 seconds.
    The graph shows thrust over time. The display also reports specific impulse, gas and wall temperatures,
@@ -52,16 +73,28 @@ you assemble the six base parts. It includes your fitted engine upgrades when yo
 5. Fit a different variant to replace one component, then fire again. Use the × on a slot to remove its part,
    **Undo** to revert the last hardware change, or **Restore stock** to clear all eight slots without changing
    altitude, propellants or valve openings.
+6. Under **Conditions**, predict the next thrust change or pin a target. Try matching the thrust curve with a
+   different setup. The root mean square difference must be within 2% of the reference peak.
+7. For a troubleshooting challenge, select a fault under **Diagnostics** and choose **Load fault and test**.
+   Edit the bench setup, test again and earn one research point the first time you solve each fault.
+8. In **Results**, choose **Apply to rocket** to use the latest tested configuration. Finish assembly if needed.
+   Changes to a custom engine require another test fire. **Agency** → **Designs** → **Stock engine** returns to the
+   default engine with fitted campaign hardware.
 
 The tray offers 24 parts across impellers, film manifolds, bell extensions, bearings, injector inserts,
 chamber liners, coolant channels and valve sets. Nineteen parts are available immediately. Complete the Moon,
-Jupiter, Neptune, Mercury and Uranus missions to unlock the remaining five. The test stand is temporary.
-Use the hangar to fit unlocked flight hardware to the rocket.
+Jupiter, Neptune, Mercury and Uranus missions to unlock the remaining five.
 
-Flight uses a standard LOX/methane setup with the selected hardware, both valves fully open, regenerative cooling
-and a base area ratio of eight. The initial climb uses the engine solver’s sea-level thrust and a fixed 1,000 kg
-mass, with no drag. A time cut leads to arcade flight with scaled distances, speeds and obstacle spacing.
-The ring crossings are steering exercises. The orbital calculations in the quizzes use idealized physics.
+## Flight model
+
+The solver rates each tested engine at sea level and in vacuum. Test altitude changes the bench readings only.
+The initial climb uses sea-level thrust, throttle, pitch, vehicle mass and Earth gravity without drag.
+Frame, payload and hardware affect mass and steering through a simplified center-of-mass model.
+Vacuum performance, pump power and cooling influence cruise speed, fuel consumption and heating.
+
+The game compresses travel distances and time. It uses simplified resource budgets, maneuver diagrams and
+landing physics for teaching. Pluto's final maneuver has its own upper-stage budget. The atlas uses schematic orbits.
+Replays show sampled telemetry from ascent and cruise, with up to 78 seconds of data per flight.
 
 The original **Full simulator** provides the complete thermodynamics tools documented below.
 Use **Play Orbital Frontier** in the lab sidebar to return to the game.

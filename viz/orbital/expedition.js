@@ -140,7 +140,8 @@ export const missions = [
   },
 ];
 
-export const worlds = [...missions, {name:"Sun", color:"#ffad32"}];
+export const worlds = [...missions, {name:"Sun", color:"#ffad32"},
+  {name:"Europa",color:"#d3dce2"},{name:"Titan",color:"#dca040"}];
 export const earth = 5;
 export const ready = save => required.every(i => save.fitted[i]);
 export const unlocked = save => save.completed === missions.length || save.legacy === 5;

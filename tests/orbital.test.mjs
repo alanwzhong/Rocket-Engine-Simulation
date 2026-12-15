@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import {activities, activity, interact, orbitData, updateActivity} from "../viz/orbital/activities.js";
 import {cameraDepth, crossing, rowDepth, rowSpacing} from "../viz/orbital/crossing.js";
 import {attempt, available, canFly, fit, loadProgress, missions, mount, required, worlds} from "../viz/orbital/expedition.js";
+import {blueprint, debrief, diagnose, fitTest, loadDesign, newProgram, research, vehicleStats} from "../viz/orbital/program.js";
+import {newFlight, updateShip} from "../viz/orbital/systems.js";
 
 function assembled() {
   const save = loadProgress();
@@ -170,5 +173,218 @@ test("asteroids advance continuously through each gap and beyond the chase camer
     }
     assert.equal(result,"clear");
     assert.equal(seenPastCamera,(1<<gates.length)-1);
+  }
+});
+
+const engine = {thrust:17546, isp:277.6, vacuum:19838, vacIsp:314, pump:80, drop:4.77, wall:759, limit:800};
+const pilot = (completed=0) => ({...assembled(), completed, program:newProgram(undefined, completed)});
+
+test("a tested design survives edits, blueprint restore and a saved game round trip", () => {
+  const save = pilot(1);
+  const settings = {upgrades:["pump", "film_light"], fuel:"methane", cooling:true};
+  fitTest(save, {flight:engine, settings});
+  assert.ok(save.fitted[8]);
+  assert.equal(save.fitted[9], false); // The light variant and mission reward are distinct.
+  settings.upgrades.length = 0;
+  const design = blueprint(save);
+  save.program.engine.settings.fuel = "hydrogen";
+  save.program.name = "Replacement";
+  fit(save, 0, false);
+  loadDesign(save, design);
+  assert.equal(save.program.name, "Pioneer");
+  assert.ok(save.mounted);
+  const data = JSON.parse(JSON.stringify(save));
+  const restored = {...loadProgress(data), program:newProgram(data.program)};
+  assert.equal(restored.program.engine.settings.fuel, "methane");
+  assert.deepEqual(restored.program.engine.settings.upgrades, ["pump", "film_light"]);
+  assert.equal(vehicleStats(restored, {}).vacIsp, engine.vacIsp);
+  assert.equal(restored.program.science, 2);
+});
+
+test("cargo and hardware shift balance and affect steering and liftoff", () => {
+  const save = pilot(10);
+  const empty = vehicleStats(save, engine);
+  const cargo = vehicleStats(save, engine, 2);
+  assert.equal(empty.mass, 1000);
+  assert.equal(empty.balance, 0);
+  assert.equal(cargo.mass, empty.mass + 130);
+  assert.ok(cargo.balance > 0 && cargo.twr < empty.twr && cargo.agility < empty.agility);
+  fit(save, 8);
+  const upgraded = vehicleStats(save, engine);
+  assert.ok(upgraded.balance < 0);
+  fitTest(save, {flight:engine, settings:{upgrades:["pump"]}});
+  assert.equal(vehicleStats(save, engine).mass, upgraded.mass);
+});
+
+test("research checks prerequisites and balances before charging once", () => {
+  const save = pilot(3);
+  const p = save.program;
+  const initial = vehicleStats(save, engine);
+  assert.equal(research(p, 2), false);
+  assert.ok(research(p, 0));
+  assert.equal(research(p, 0), false);
+  p.credits = 179;
+  assert.equal(research(p, 2), false);
+  assert.equal(p.science, 5);
+  p.credits++;
+  assert.ok(research(p, 2));
+  assert.equal(p.credits, 0);
+  assert.equal(p.science, 3);
+  const upgraded = vehicleStats(save, engine);
+  assert.ok(upgraded.agility > initial.agility);
+  assert.equal(upgraded.fuel, initial.fuel * 1.25);
+});
+
+test("manual pitch and staging, automatic staging and a failed liftoff", () => {
+  const stats = vehicleStats(pilot(), engine);
+  const auto = newFlight(stats, 0);
+  const manual = {...newFlight(stats, 0), manual:true, pitch:22};
+  const idle = {...newFlight(stats, 0), throttle:0};
+  for (const f of [auto, manual, idle]) {
+    for (let i=0; i<301; i++) updateShip(f, 1/60, i>=120, false, i<300, false);
+  }
+  assert.ok(auto.stage && auto.alt > manual.alt && manual.alt > 0);
+  assert.ok(!manual.stage && manual.offset > auto.offset);
+  assert.ok(manual.fuel < auto.fuel);
+  assert.match(idle.fault, /No liftoff/);
+});
+
+test("boost recharges without rapid cycling, and a damaged pump can recover while coasting", () => {
+  const f = {...newFlight(vehicleStats(pilot(), engine), 1), alt:20, charge:7, heat:99};
+  updateShip(f, .05, true, true, false, false);
+  assert.ok(f.damage && !f.boost);
+  for (let i=0; i<55; i++) updateShip(f, .05, false, false, false, true);
+  assert.ok(f.damage && f.charge>35);
+  updateShip(f, .05, true, true, false, false);
+  assert.ok(f.boost);
+  for (let i=0; i<100; i++) updateShip(f, .05, false, false, false, true);
+  assert.ok(!f.damage && f.peak>=98 && !f.fault);
+  assert.equal(debrief(pilot(), f, true).stars, 2);
+});
+
+test("exhaustion and thermal faults end campaign flights while sandbox keeps flying", () => {
+  const stats = vehicleStats(pilot(), engine);
+  for (const sandbox of [false, true]) {
+    const f = {...newFlight(stats, 0, -1, sandbox), fuel:.01};
+    updateShip(f, .05, true, true, false, false);
+    assert.equal(!!f.fault, !sandbox);
+    assert.equal(f.fuel, sandbox ? .01 : 0);
+    const hot = {...newFlight(stats, 0, -1, sandbox), heat:120};
+    updateShip(hot, .05, true, true, false, false);
+    assert.equal(!!hot.fault, !sandbox);
+  }
+});
+
+test("contract payouts preserve campaign progress, personal best and the twenty-flight log", () => {
+  const save = pilot();
+  const f = newFlight(vehicleStats(save, engine, 0), 5, 0);
+  const first = debrief(save, f, false);
+  const improved = debrief(save, f, true);
+  assert.equal(first.stars, 2);
+  assert.equal(improved.stars, 3);
+  assert.equal(improved.science, 1);
+  assert.ok(improved.credits < first.credits);
+  f.fuel = 20;
+  for(let i=0; i<21; i++) assert.equal(debrief(save, f, true, 1).stars, 1);
+  assert.equal(save.completed, 0);
+  assert.equal(save.program.log.length, 20);
+  assert.equal(save.program.stars.c0, 3);
+  assert.deepEqual(save.program.contracts, [0]);
+  assert.deepEqual(save.program.discoveries, [5]);
+});
+
+for (const kind of Object.keys(activities)) {
+  test(kind + " demonstration finishes at both 20 and 60 frames per second", () => {
+    for (const fps of [20,60]) {
+      const a = activity(kind, newFlight(vehicleStats(pilot(), engine), 0), true);
+      for (let i=0; i<fps*30 && !a.done && !a.failed; i++) updateActivity(a, 1/fps);
+      assert.equal(a.failed, "");
+      assert.ok(a.done && !a.precise);
+    }
+  });
+}
+
+test("unbraked landings and premature parachute deployment have recoverable failures", () => {
+  const moon = activity("moon");
+  for (let i=0; i<600; i++) updateActivity(moon, 1/60);
+  assert.match(moon.failed, /contact speed/);
+  const venus = activity("venus");
+  interact(venus);
+  assert.match(venus.failed, /load limit/);
+  assert.equal(activity("venus").failed, "");
+});
+
+test("manual sampling requires a new site and a plane change has a real timing window", () => {
+  const rover = activity("mars");
+  updateActivity(rover, .05);
+  rover.x = rover.tx;
+  interact(rover);
+  interact(rover);
+  assert.equal(rover.count, 1);
+  const flight = newFlight(vehicleStats(pilot(), engine), 8);
+  const plane = activity("plane", flight);
+  plane.angle = 60;
+  assert.equal(orbitData(plane).ok, false);
+  plane.t = Math.PI/1.05;
+  assert.equal(orbitData(plane).ok, true);
+  interact(plane);
+  interact(plane);
+  assert.equal(flight.fuel, 96);
+});
+
+test("a higher vacuum specific impulse lowers the required upper-stage propellant fraction", () => {
+  const f = newFlight(vehicleStats(pilot(), engine), 9);
+  const a = activity("reserve", f);
+  const before = orbitData(a).goal;
+  f.stats.vacIsp = 400;
+  assert.ok(orbitData(a).goal < before);
+  a.percent = 61;
+  assert.equal(orbitData(a).ok, false);
+  a.percent = Math.ceil(orbitData(a).goal);
+  interact(a);
+  assert.ok(a.burn);
+  assert.equal(f.fuel, f.stats.fuel);
+});
+
+test("diagnostic rewards require matching conditions and pay once per fault", () => {
+  const p = newProgram();
+  const run = {settings:{fuel:"methane", altitude:20}, values:{thrust:17.5, wallLimit:800, wall:760}};
+  diagnose(p, 0, run);
+  assert.equal(p.science, 0);
+  run.settings.altitude = 0;
+  diagnose(p, 0, run);
+  diagnose(p, 0, run);
+  assert.equal(p.science, 1);
+  run.values = {exit:108, ambient:101};
+  diagnose(p, 1, run);
+  run.values = {thrust:18.1, pump:96};
+  diagnose(p, 2, run);
+  assert.equal(p.science, 2);
+  run.values.pump = 90;
+  diagnose(p, 2, run);
+  assert.equal(p.science, 3);
+});
+
+test("mass and balance affect lane changes while even a heavy build can clear every field", () => {
+  const save = pilot(10);
+  save.program.frame = 1;
+  save.fitted.fill(true);
+  const heavy = vehicleStats(save, engine);
+  const scout = crossing([1], 3);
+  const loaded = crossing([1], 3, false, heavy.agility);
+  for (const run of [scout, loaded]) {
+    run.move(1);
+    run.tick(.1);
+  }
+  assert.ok(loaded.x < scout.x);
+  for (const [i, {gates}] of missions.entries()) {
+    if (!gates) continue;
+    const run = crossing(gates, i, false, heavy.agility);
+    let outcome;
+    for (let frame=0; frame<1200 && !outcome; frame++) {
+      if (run.next!==undefined) run.move(Math.sign(run.next-run.lane));
+      outcome = run.tick(.05);
+    }
+    assert.equal(outcome, "clear");
   }
 });

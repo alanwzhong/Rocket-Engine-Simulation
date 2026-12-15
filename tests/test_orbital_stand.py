@@ -76,3 +76,15 @@ def test_slot_validation_and_combined_hardware():
     assert result["values"]["wallLimit"] == 1200
     assert result["values"]["ratio"] == 16
     json.dumps(result, allow_nan=False)
+
+
+def test_custom_flight_profile_is_independent_of_test_altitude():
+    settings = dict(BASE, fuel="kerosene", fuelValve=92, upgrades=["pump_sport", "film_light", "bell_short"])
+    sea = fire_engine(settings)
+    vacuum = fire_engine(dict(settings, altitude=86))
+    assert sea["flight"] == pytest.approx(vacuum["flight"])
+    assert sea["flight"]["thrust"] == pytest.approx(1000 * sea["values"]["thrust"], rel=1e-4)
+    assert sea["flight"]["vacIsp"] == pytest.approx(vacuum["values"]["isp"], rel=1e-4)
+    assert sea["flight"]["vacuum"] > sea["flight"]["thrust"]
+    assert sea["flight"]["pump"] > 0
+    assert sea["flight"]["limit"] > 0
