@@ -56,7 +56,9 @@ export function vehicle(scene) {
   const hull = group(root);
   const engine = group(root);
   const slots = [group(engine,0,-1.42),group(engine,0,-1.97),group(engine,0,-2.48),
-    ...Array.from({length:5}, () => group(hull))];
+    ...Array.from({length:5}, () => group(hull)),
+    ...Array.from({length:5}, () => group(engine)),
+    group(engine,-.83,-1.39,.12),group(engine,0,-1.22),group(engine,.83,-1.4,.12)];
   tube(hull,.05,.88,.88,2.44,alloy);
   tube(hull,1.68,.73,.88,.85,alloy);
   cap(hull,2.1,1);
@@ -97,7 +99,7 @@ export function vehicle(scene) {
     pipe.rotation.y=i*Math.PI/7;
     tube(pipe,0,.053,.053,.33,i%2 ? gold : alloy,0,.644).rotation.x=.18;
   }
-  tube(cooling,0,.57,.46,.57,dark);
+  tube(core,-.55,.49,.34,.59,dark);
   for (let i=-2;i<=2;i++) tube(cooling,i*.096,.574+i*.02,.574+i*.02,.066,i===0 ? glow(0x39e9fc) : 0x219ecc);
   tube(bell,.02,.345,.65,.71,steel);
   for (let i=0;i<4;i++) tube(bell,.24-i*.14,.406+i*.06,.422+i*.06,.038,alloy);
@@ -131,6 +133,30 @@ export function vehicle(scene) {
   tube(antenna,1.82,.034,.049,1.87,steel,.86);
   mesh(antenna,new T.SphereGeometry(.12,16,12),glow(0xff3530),.86,2.76,0);
   tube(ion,-2.78,.69,.69,.14,glow(0x54f5ff));
+  const [impeller,film,extension,bearings,insert,pump,injector,valves]=slots.slice(8);
+  tube(pump,0,.29,.29,.53,steel);
+  tube(pump,-.25,.32,.32,.1,alloy);
+  tube(pump,.22,.32,.32,.09,orange);
+  tube(pump,0,.2,.2,.26,alloy,0,.22).rotation.x=Math.PI/2;
+  tube(pump,0,.14,.14,.28,dark,0,.23).rotation.x=Math.PI/2;
+  tube(injector,0,.8,.8,.088,gold);
+  for(let i=0;i<12;i++) {
+    const port=group(injector);
+    port.rotation.y=Math.PI*i/6;
+    block(port,0,0,.8,.09,.09,.06,steel);
+  }
+  for(const side of [-1,1]) {
+    tube(valves,0,.102,.102,.57,alloy,side*.06,side*.14);
+    tube(valves,.06,.15,.15,.2,side===1?orange:0x2999ee,side*.06,side*.14);
+    tube(valves,-.31,.064,.064,.53,steel,-.18,side*.14).rotation.z=Math.PI/2;
+  }
+  tube(impeller,-1.39,.153,.153,.08,gold,-.83,.51).rotation.x=Math.PI/2;
+  for(let i=0;i<6;i++) block(impeller,-.83,-1.39,.56,.026,.27,.03,steel).rotation.z=i*Math.PI/6;
+  tube(film,-1.72,.72,.72,.09,0x13b7ee);
+  tube(extension,-2.94,.69,.88,.25,steel);
+  tube(extension,-3.07,.9,.9,.066,gold);
+  tube(bearings,-1.39,.22,.22,.1,orange,-.83,.48).rotation.x=Math.PI/2;
+  tube(insert,-1.28,.82,.82,.046,glow(0x9ffdef));
   return {root,hull,engine,slots,flames};
 }
 

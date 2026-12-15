@@ -34,6 +34,7 @@ from core.atmosphere import pressure as atm_pressure
 from core import validation, performance, export, sweep, investigations
 from core.turbopump import delivered_power
 from game.missions import GAUGE_TARGETS, MISSIONS, mission_config
+from game.test_stand import fire_engine, launch_ratings
 from game import campaign, quiz, achievements as ach, assembly as asm, flight_missions as fm
 from viz import plots, diagram, scene3d, explorer as xview, workbench, replay, menu_art
 
@@ -2704,8 +2705,17 @@ if ss.get("nav", "Orbital Frontier") == "Orbital Frontier":
         z-index:100; border:0}
     </style>
     """, unsafe_allow_html=True)
-    if _game_component(key="orbital_game") == "lab":
+    previous = ss.get("_stand_result", {})
+    event = _game_component(key="orbital_game", stand=previous, ratings=launch_ratings())
+    if event == "lab":
         go_to("Main Menu")
+        st.rerun()
+    if isinstance(event, dict) and event.get("type") == "fire" and event.get("id") != previous.get("id"):
+        try:
+            response = fire_engine(event.get("settings"))
+        except (ValueError, TypeError, ArithmeticError, RuntimeError):
+            response = {"error": "The solver could not finish this burn. Reset the controls and try again."}
+        ss["_stand_result"] = dict(response, id=event.get("id"))
         st.rerun()
     keep_lab_settings()
     st.stop()

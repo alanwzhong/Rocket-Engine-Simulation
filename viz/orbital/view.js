@@ -1,14 +1,15 @@
 import * as T from "./vendor/three.module.min.js";
 import {hangar, launchSite, vehicle} from "./models.js";
 import {solarSystem} from "./space.js";
-import {worlds} from "./expedition.js";
+import {hardware, parts, ready, required, worlds} from "./expedition.js";
+import {debrisField} from "./debris.js";
 
 const v = (x=0,y=0,z=0) => new T.Vector3(x,y,z);
 const clamp = T.MathUtils.clamp;
 const smooth = x => T.MathUtils.smoothstep(x,0,1);
 const night = new T.Color(0x06112a);
 
-export function createView(canvas, save, onArrival, onAttach) {
+export function createView(canvas, save, onArrival, onAttach, onCrossing, rating) {
   const renderer = new T.WebGLRenderer({canvas,antialias:true,alpha:false});
   renderer.setPixelRatio(Math.min(devicePixelRatio,1.75));
   const scene = new T.Scene();
@@ -17,6 +18,8 @@ export function createView(canvas, save, onArrival, onAttach) {
   const pad = launchSite(scene);
   const ship = vehicle(scene);
   const space = solarSystem(scene);
+  const field = debrisField(scene);
+  let course=null, replay=null;
   const light = new T.DirectionalLight(0xffeed9,2.55);
   light.position.set(-6,8,4);
   const rim = new T.DirectionalLight(0x8fcaff,2.4);
@@ -63,10 +66,13 @@ export function createView(canvas, save, onArrival, onAttach) {
     keys.clear();
     paused=false;
     drag=engineDrag=null;
-    room.visible=mode==="build";
+    room.visible=mode==="build" || mode==="stand";
+    field.root.visible=mode==="crossing";
+    ship.hull.visible=mode!=="stand";
+    replay=null;
     pad.visible=false;
-    ship.root.visible=room.visible || mode==="flight";
-    space.sky.visible=["map","flight","quiz","reward"].includes(mode);
+    ship.root.visible=room.visible || mode==="flight" || field.root.visible;
+    space.sky.visible=["map","flight","quiz","reward","crossing"].includes(mode);
     space.restore();
     dust.visible=false;
     camera.clearViewOffset();
@@ -80,6 +86,10 @@ export function createView(canvas, save, onArrival, onAttach) {
     exhaust.visible=false;
     ship.flames.forEach(p=>p.visible=false);
     sync();
+    if(mode==="stand") {
+      yaw=-.24;
+      scene.fog=new T.FogExp2(0x142947,.025);
+    }
     if(mode==="build") {
       scene.fog=new T.FogExp2(0x172d4a,.044);
       if(prev!=="build") { zoom=1; yaw=-.31; tilt=.13; }
@@ -136,12 +146,12 @@ export function createView(canvas, save, onArrival, onAttach) {
     ship.slots.forEach((p,i)=>p.scale.setScalar(i===fitting ? 1-anim*.77 : 1));
     camera.updateMatrixWorld();
     ship.root.updateMatrixWorld();
-    for(let i=0;i<3;i++) {
+    for(const i of required) {
       const slot=document.getElementById("slot"+i);
       if(!slot) continue;
       const [x,y]=project(ship.slots[i].getWorldPosition(v()));
       slot.style.left=x+"px";
-      slot.style.top=y+"px";
+      slot.style.top=(y-(i===14?23:0))+"px";
     }
   }
 
@@ -204,7 +214,10 @@ export function createView(canvas, save, onArrival, onAttach) {
     dust.visible=!launch && speed>1;
     if(launch) {
       const t=Math.max(0,elapsed-2);
-      const alt=4*t*t;
+      // Short constant-mass vertical climb, then a time cut to arcade transfer flight.
+      const engine=rating();
+      const acceleration=engine ? engine.thrust/1000-9.80665 : 8;
+      const alt=.5*acceleration*t*t;
       ship.root.position.y=alt;
       camera.position.set(7,alt+1.9+t*1.75,11+t*1.8);
       camera.lookAt(0,alt,0);
@@ -216,7 +229,7 @@ export function createView(canvas, save, onArrival, onAttach) {
         p.scale.setScalar(Math.min(1,t*2)*age*1.1);
       });
       label.textContent=elapsed<2 ? Math.ceil(3-elapsed*1.5) : "Liftoff";
-      hud.textContent="ALT  "+Math.round(alt*3)+" km";
+      hud.textContent="ALT  "+Math.round(alt)+" m  ·  "+acceleration.toFixed(2)+" m/s² net";
       aiming.hidden=true;
       return;
     }
@@ -320,6 +333,63 @@ export function createView(canvas, save, onArrival, onAttach) {
     });
   }
 
+  function preview(settings) {
+    replay=null;
+    ship.slots.forEach((p,i)=>p.visible=required.includes(i) || (hardware.includes(i) &&
+      settings.upgrades.includes(parts[i][3])));
+    ship.slots[1].visible=settings.cooling;
+    ship.flames[0].visible=exhaust.visible=false;
+    ship.slots[2].scale.x=ship.slots[2].scale.z=Math.sqrt(settings.ratio/8);
+    ship.slots[10].scale.x=ship.slots[10].scale.z=ship.slots[2].scale.x;
+    ship.flames[0].children.forEach((m,i)=>m.material.color.set([0xff6814,0xffbf32,0xfffbed][i]));
+  }
+
+  function stand() {
+    const mobile=innerWidth<=850 && innerHeight>550;
+    const extent=mobile ? Math.max(4,innerHeight/57) : Math.max(5,3.3*innerHeight/(innerWidth*.39));
+    const d=extent/(2*Math.tan(camera.fov*Math.PI/360));
+    camera.position.set(0,d*.1,d);
+    camera.lookAt(0,0,0);
+    center(innerWidth*.5,mobile?161:innerHeight*.47);
+    ship.root.position.y=2.28;
+    ship.root.rotation.y=yaw+(save.motion?Math.sin(time*.65)*.09:0);
+    let level=0;
+    if(replay) {
+      const t=(time-replay.start)/1.6;
+      const k=replay.time.findIndex(s=>s>=t);
+      if(k>=0) level=Math.max(0,replay.trace[k]/22);
+      else replay=null;
+    }
+    exhaust.visible=ship.flames[0].visible=level>.01;
+    ship.flames[0].scale.y=level*(.95+.05*Math.sin(time*35));
+  }
+
+  function crossing(dt) {
+    const state=course.tick(dt);
+    const gates=worlds[destination].gates;
+    if(state) {onCrossing(state);return;}
+    space.bodies.forEach((b,i)=>{
+      b.visible=i===destination;
+      b.position.set(17,9,-82);
+      b.scale.setScalar(28);
+    });
+    camera.position.set(0,4.6,Math.max(12,16/camera.aspect));
+    camera.lookAt(0,1,-7);
+    space.stars.position.copy(camera.position);
+    ship.root.position.set(course.x*3.7,0,0);
+    ship.root.scale.setScalar(.39);
+    ship.root.rotation.set(-Math.PI/2,(course.x-course.lane)*.33,0);
+    ship.flames.forEach(f=>{f.visible=true;f.scale.y=.43;});
+    field.draw(course,gates,time);
+    document.getElementById("gateCount").textContent="Gap "+(course.passed+1)+" / "+gates.length;
+    document.getElementById("gateTime").textContent=course.seconds.toFixed(1)+" s";
+    document.getElementById("gap").textContent=["Left","Center","Right"][course.next+1];
+    document.querySelectorAll(".lane").forEach((e,i)=>{
+      e.classList.toggle("clear",i===course.next+1);
+      e.classList.toggle("here",i===course.lane+1);
+    });
+  }
+
   function tick(now) {
     const dt=Math.min(.05,(now-last)/1000);
     last=now;
@@ -328,6 +398,8 @@ export function createView(canvas, save, onArrival, onAttach) {
     time+=dt;
     if(mode==="build") build();
     if(mode==="map") chart();
+    if(mode==="stand") stand();
+    if(mode==="crossing" && course) crossing(dt);
     if(mode==="flight") flight(dt);
     if(mode==="quiz" || mode==="reward") {
       camera.position.set(0,0,12);
@@ -344,7 +416,7 @@ export function createView(canvas, save, onArrival, onAttach) {
   requestAnimationFrame(tick);
   canvas.onpointerdown=e=>{
     canvas.setPointerCapture(e.pointerId);
-    if(mode==="build" && !save.mounted && save.fitted.slice(0,3).every(Boolean)) {
+    if(mode==="build" && !save.mounted && ready(save)) {
       picker.setFromCamera({x:2*e.clientX/innerWidth-1,y:1-2*e.clientY/innerHeight},camera);
       if(picker.intersectObject(ship.engine,true).length) {
         const pixelsPerUnit=project(v())[1]-project(up)[1];
@@ -369,7 +441,11 @@ export function createView(canvas, save, onArrival, onAttach) {
     }
     if(!drag) return;
     const dx=e.clientX-drag[0], dy=e.clientY-drag[1];
-    if(mode==="build") {
+    if(mode==="crossing") {
+      if(Math.abs(dx)>30) course.move(Math.sign(dx));
+      else drag[0]-=dx;
+    } else if(mode==="stand") yaw+=dx*.012;
+    else if(mode==="build") {
       yaw+=dx*.012;
       tilt=clamp(tilt+dy*.005,-.22,.39);
     } else if(mode==="flight") steer(dx*.006,-dy*.006);
@@ -378,7 +454,9 @@ export function createView(canvas, save, onArrival, onAttach) {
   function magnify(delta) { zoom=clamp(zoom+delta,.74,1.55); }
   canvas.onwheel=e=>{ if(mode==="build") magnify(-Math.sign(e.deltaY)*.08); };
   return {
-    show,sync,keys,magnify,setCourse,
+    show,sync,keys,magnify,setCourse,preview,
+    replay(run) {replay={...run,start:time};},
+    crossing(run) {course=run;},
     pause(value) {paused=value;keys.clear();},
     get destination() {return destination;},
     get ready() {return elapsed>=5;},

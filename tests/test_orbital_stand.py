@@ -1,0 +1,53 @@
+"""
+Check the connection between hangar hardware and the existing transient solver.
+
+Use relative scientific expectations so harmless numerical differences between SciPy versions are allowed.
+"""
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from game.test_stand import fire_engine, launch_ratings, stand_config
+
+BASE = {"fuel": "methane", "fuelValve": 100, "oxygenValve": 100, "ratio": 8, "altitude": 0}
+
+
+def test_altitude_burn():
+    sea = fire_engine(BASE)
+    space = fire_engine(dict(BASE, altitude=86))
+    assert sea["values"]["ambient"] == pytest.approx(101.325)
+    assert space["values"]["ambient"] == 0
+    assert space["values"]["thrust"] > sea["values"]["thrust"]
+    assert len(sea["trace"]) == len(sea["time"]) >= 100
+    assert sea["time"][0] == 0 and sea["time"][-1] == 2.5
+    assert 0 < sea["values"]["impulse"] < max(sea["trace"]) * 2.5
+    json.dumps(sea, allow_nan=False)
+
+
+def test_parts_change_their_own_readings():
+    stock = fire_engine(BASE)["values"]
+    assert fire_engine(dict(BASE, upgrades=["pump"]))["values"]["pressure"] > stock["pressure"]
+    assert fire_engine(dict(BASE, upgrades=["film"]))["values"]["wall"] < stock["wall"]
+    assert fire_engine(dict(BASE, upgrades=["extension"]))["values"]["ratio"] == 2 * stock["ratio"]
+    assert fire_engine(dict(BASE, upgrades=["bearings"]))["values"]["pump"] < stock["pump"]
+    assert fire_engine(dict(BASE, upgrades=["injector"]))["values"]["flow"] > stock["flow"]
+    uncooled = fire_engine(dict(BASE, cooling=False))
+    assert uncooled["values"]["wall"] > stock["wall"] and uncooled["warnings"]
+
+
+@pytest.mark.parametrize("settings", [{"altitude": 90}, {"fuel": "water"}, {"ratio": 0}, {"upgrades": ["unknown"]},
+                                      {"fuelValve": 0}, {"oxygenValve": float("nan")}])
+def test_untrusted_experiment_controls(settings):
+    with pytest.raises(ValueError):
+        stand_config({**BASE, **settings})
+
+
+def test_flight_ratings_match_the_test_stand():
+    ratings = launch_ratings()
+    assert len(ratings) == 32
+    for key in ("", "pump", "bearings,extension,film,injector,pump"):
+        run = fire_engine(dict(BASE, upgrades=key.split(",") if key else []))
+        assert ratings[key]["thrust"] == pytest.approx(run["values"]["thrust"] * 1000, rel=1e-4)
+        assert ratings[key]["isp"] == pytest.approx(run["values"]["isp"], rel=1e-4)

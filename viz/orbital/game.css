@@ -295,3 +295,140 @@ progress {width:100%;accent-color:#ff812e}
   .readings sub {font-size:13px}
 }
 @media(max-height:550px) {#attitude {bottom:70px}}
+
+/* Engine inventory and flight curriculum */
+.partTabs {position:sticky;top:-5px;background:#142d4a;z-index:2;display:flex;gap:5px;padding:10px 0;margin-bottom:4px}
+.partTabs button {flex:1;font-size:12px;min-height:39px;padding:0 5px}
+.benchButton {color:#79eaff;border-color:#4bcbe4;background:#0c2846eb}
+.s13 span,.s14 span {left:auto;right:calc(100% + 40px)}
+.s13 span:before,.s14 span:before {right:auto;left:100%;width:41px}
+.s13 span {translate:0 -5px}
+.s14 span {translate:0 -56px}
+.s14 span:before {transform-origin:left;transform:rotate(53deg);width:66px}
+.s15 span {translate:0 -50px}
+.s15 span:before {transform-origin:right;transform:rotate(-39deg);width:80px}
+.s0 span {translate:0 12px}
+.s0 span:before {transform:rotate(10deg)}
+.chart.campaign {grid-template-columns:repeat(5,1fr)}
+.chart.campaign .node sub {font-size:12px}
+.hazard {color:#ffc47c}
+.quiz h2.question {font:800 clamp(19px,2vw,25px)/1.23 Barlow;text-transform:none}
+.quiz details {color:var(--blue);margin-top:16px}
+.quiz summary {cursor:pointer}
+.quiz .option {line-height:1.25}
+.quiz {width:min(505px,92vw)}
+.quiz .option:not(:disabled) {text-align:left}
+#feedback {color:#ffcf97}
+#feedback:empty {margin:0}
+.gateHud {position:absolute;top:98px;left:50%;transform:translateX(-50%);text-align:center;
+  border:1px solid #72ddff80;background:#061933ef;border-radius:14px;padding:11px 24px;min-width:214px}
+#gap,#gateTime {display:inline-block;margin:6px 5px;font:21px var(--display);text-transform:uppercase}
+#gap {color:#61ffdc}
+.lanes {display:flex;gap:7px;margin-top:4px}
+.lane {height:12px;background:#db7136;border-radius:3px;flex:1}
+.lane.clear {background:#35e4bb}
+.lane.here {outline:2px solid white;outline-offset:2px}
+.crossControls {justify-content:center}
+.crossControls button {min-width:120px}
+.crossControls strong {text-align:center;color:#9af9ec}
+
+/* Test stand */
+.bench {position:absolute;inset:100px 2.1% 110px;display:flex;justify-content:space-between}
+.bench aside {pointer-events:auto;overflow:auto;background:var(--glass);border:1px solid var(--line);
+  border-radius:14px;padding:20px;scrollbar-width:thin;scrollbar-color:#4c7caa #142a46}
+.setup {width:clamp(260px,25%,365px)}
+.report {width:clamp(300px,29%,440px)}
+.bench h3 {font-size:19px;margin:8px 0 16px}
+.bench label {display:block;margin:12px 0;color:#eff8ff;cursor:pointer;line-height:1.2}
+.bench select,.bench input[type=range] {display:block;width:100%;margin:7px 0 0}
+.bench select {padding:8px;background:#11243c;border:1px solid #4c759d;border-radius:7px;font:inherit}
+.bench input {accent-color:#5ee3ff;cursor:pointer}
+.bench input[type=checkbox] {vertical-align:middle;width:17px;height:17px;margin:0 6px 0 0}
+.bench output {float:right;color:#6debff}
+.bench sub {margin:3px 0 0;font-size:13px;letter-spacing:0}
+.setup sub {margin-left:26px}
+.setup h3:not(:first-of-type) {margin-top:25px}
+.bench p {font-size:15px;color:#c2d8f1;margin:13px 0 20px;line-height:1.4}
+.bench .equation {padding:14px 8px;border-radius:9px;text-align:center;background:#0b203e;font:20px Georgia,serif;color:#99e9ff}
+.bench .warning {border-left:3px solid #ff9040;background:#f8992414;color:#ffd2a6;padding:9px;margin:9px 0;font-size:14px}
+.results {display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.results>div {padding:5px 0;border-top:1px solid #44648b}
+.results strong {font-size:17px;display:block}
+.results em,.bench .delta {font-size:13px;font-style:normal;color:var(--blue)}
+.plotTitle {display:flex;justify-content:space-between;color:#c8e1fc;font-size:14px}
+.trace {width:100%;height:auto;margin:7px auto}
+#dirty {color:#ffbf75}
+@media(max-width:1100px) {
+  .tray .part {padding-inline:6px;gap:5px}
+  .part sub {max-width:137px}
+  .s0 span {font-size:10px}
+  .bench aside {padding:14px}
+  .quiz {right:5vw}
+}
+@media(max-width:850px) {
+  .bench {inset:245px 10px 83px;display:block;overflow:auto;pointer-events:auto}
+  .bench aside {width:100%;height:auto;overflow:visible;margin-bottom:10px}
+  [data-page=stand] footer {padding:10px;gap:4px}
+  [data-page=stand] footer button {font-size:13px}
+  #status {font-size:13px}
+  .s13 span,.s14 span,.s0 span,.s15 span {font-size:10px}
+}
+@media(max-width:720px), (max-aspect-ratio:3/4) {
+  .quiz {right:auto}
+  .tray {display:block;padding:7px;overflow-x:hidden;bottom:76px}
+  .tray .parts {overflow:auto;scrollbar-width:thin;padding-bottom:3px}
+  .tray .part {min-width:106px;width:106px;height:78px;flex:0 0 106px;font-size:12px;text-align:center;gap:2px}
+  .partTabs {padding:0;position:static;margin-bottom:7px}
+  .partTabs button {min-height:30px}
+  .rotate {display:flex;right:auto;left:10px;top:79px}
+  .benchButton {font-size:12px;min-height:37px;padding:0 12px;gap:5px}
+  .chart.campaign {grid-template-columns:repeat(3,1fr)}
+  .chart.campaign .node sub {font-size:11px}
+  .crossControls {gap:8px}
+  .crossControls button {min-width:80px}
+  .crossControls strong {font-size:12px}
+  .gateHud {top:78px}
+  .s13 span,.s15 span {right:0;left:auto;translate:0 -55px}
+  .s15 span {right:auto;left:0}
+  .s14 span {translate:0 -12px}
+  .s13 span:before,.s15 span:before {display:none}
+  .s14 span:before {transform:rotate(15deg);width:40px}
+  .s0 span {left:calc(100% + 12px);translate:0 10px}
+  .s0 span:before {width:12px}
+  .slot {width:23px;height:23px}
+  .hazard {display:none}
+  #dirty {font-size:9px}
+  #buildbar {min-height:74px}
+}
+@media(max-height:550px) and (orientation:landscape) {
+  .tray {bottom:62px;display:block;overflow:auto}
+  .tray .parts {display:grid;overflow:visible}
+  .tray .part {height:44px;min-width:100%;text-align:left}
+  .rotate {display:block;top:70px;right:10px;left:auto}
+  .benchButton {min-height:35px;font-size:12px;padding:0 9px}
+  .partTabs button {font-size:10px;min-height:30px}
+  .chart.campaign {grid-template-columns:repeat(5,1fr)}
+  .gateHud {top:62px;padding:7px 12px}
+  .bench {inset:64px 8px 65px;display:flex;overflow:visible;pointer-events:none}
+  .bench aside {width:32%;overflow:auto}
+  .bench label,.bench p {font-size:13px}
+  .bench h3 {font-size:15px}
+  .slot span {display:none}
+}
+#rating {position:absolute;right:3%;top:180px;background:#0a1b34ed;border:1px solid var(--line);
+  border-radius:10px;padding:15px;box-shadow:0 5px 20px #00112940}
+#rating strong {display:block;margin:6px 0;font-size:18px}
+.s0 span {left:calc(100% + 106px)}
+.s0 span:before {width:107px}
+@media(max-width:1020px) {
+  #rating {font-size:13px;padding:10px;right:12px}
+  #rating strong {font-size:14px}
+  #rating sub {font-size:11px}
+  .s0 span {left:calc(100% + 72px)}
+  .s0 span:before {width:73px}
+}
+@media(max-width:850px), (max-height:550px), (max-aspect-ratio:3/4) {
+  #rating {display:none}
+  .s0 span {left:calc(100% + 42px);white-space:normal;width:93px;translate:0 19px}
+  .s0 span:before {width:43px}
+}

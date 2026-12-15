@@ -3,27 +3,63 @@
 [![tests](https://github.com/alanwzhong/Rocket-Nozzle-Simulation/actions/workflows/tests.yml/badge.svg)](https://github.com/alanwzhong/Rocket-Nozzle-Simulation/actions/workflows/tests.yml)
 
 Orbital Frontier is a 3D space game. Start it with the [Streamlit run instructions](#run) below.
-The default screen is the game menu. Select **Engine lab** to open the original AME 310 simulator.
+The default screen is the game menu. **Combustion lab** opens the 3D test stand. Select **Full simulator**
+inside the test stand to open the original AME 310 simulator.
 
 ![Orbital Frontier rocket flying above Earth](viz/orbital/frontier.png)
 
 ## Play
 
-1. Choose **Start campaign**. Drag the three engine parts to the rocket or tap to fit them.
+1. Choose **Start campaign**. Drag six engine parts onto the rocket or tap to fit them.
    Drag the model to rotate it. Use the wheel or zoom buttons to inspect it.
 2. Drag the engine up to the hull or select **Attach engine**. Open the **Mission map**, choose the Moon and launch.
 3. Autopilot steers by default. Drag or use WASD to steer manually. **Pilot** restores automatic steering.
    **Thrust** switches power on or off. Hold Space or **Boost** to speed up. Escape opens the pause menu.
-4. Answer a question at each destination. Try again if needed. Equip your reward immediately or fit it
-   later from the hangar. Tap a fitted part to remove it.
-5. Complete the Moon, Mars, Jupiter, Saturn and Neptune missions to unlock **Sandbox**. Fly freely or use
-   **Course** to travel between 11 destinations. Steer to leave orbit.
+4. Steer through the turquoise gaps at Jupiter, Saturn, Earth, Uranus and Pluto. Use A/D, the arrow keys,
+   the onscreen buttons or a swipe. A collision lets you retry that section at normal or reduced speed.
+5. Solve both questions at each destination. Open a hint to see the relevant relationship.
+   Equip your reward immediately or fit it later from **Upgrades** in the hangar. Tap a fitted part to remove it.
+6. Complete ten missions to unlock **Sandbox**. Fly freely or use **Course** to travel between 11 destinations.
+   Steer to leave orbit.
 
-The game stores the build, completed missions and settings in the current browser on the current site.
-**Settings** includes a reset option. In-flight position resets when you reload.
+| Tier | Destinations | Concepts |
+|---|---|---|
+| Cadet | Moon and Mars | Oxidizer, acceleration, pressure thrust and mixture ratio |
+| Pilot | Jupiter and Saturn | Gravity, pump efficiency, ring velocities and impulse |
+| Specialist | Neptune and Earth | Solar flux, nozzle expansion, orbital period and specific impulse |
+| Engineer | Mercury and Venus | Heat transfer, solar power, aerodynamic loading and pressure losses |
+| Expert | Uranus and Pluto | Plane changes, power budgets, the rocket equation and reserves |
 
-The game uses scaled distances, speeds and an arcade flight model. The separate **Engine lab** uses the
-thermodynamics model documented below. Use **Play Orbital Frontier** in the lab sidebar to return to the game.
+The game saves the build, completed missions and preferences in the current browser on the current site.
+Players who finished the original five missions keep sandbox access. **Settings** includes a reset option.
+In-flight position and temporary lab experiments reset when you reload.
+
+## Run a combustion experiment
+
+Open **Combustion lab** from the main menu or the hangar. The stand uses a stock chemical engine while
+you assemble the six base parts. It includes your fitted engine upgrades when you enter from the hangar.
+
+1. Select **Test fire** at sea level. The model solves ignition, steady operation and shutdown over 2.5 seconds.
+   The graph shows thrust over time. The display also reports specific impulse, gas and wall temperatures,
+   pressure, propellant flow, pump power and model warnings.
+2. Raise Earth altitude to 30 km and fire again. Compare each change with the previous run.
+   The atmosphere model reaches vacuum at 86 km.
+3. Hold altitude fixed and vary one parameter. Try a different propellant pair, change either valve opening,
+   adjust the exit-to-throat area ratio or toggle regenerative cooling.
+4. After unlocking hardware, compare a pump impeller, film manifold, nozzle extension, pump bearings or injector
+   insert with the stock setup. The test stand is temporary. Use the hangar to fit hardware to the rocket.
+
+Flight uses a standard LOX/methane setup with the selected hardware, both valves fully open, regenerative cooling
+and a base area ratio of eight. The initial climb uses the engine solver’s sea-level thrust and a fixed 1,000 kg
+mass, with no drag. A time cut leads to arcade flight with scaled distances, speeds and obstacle spacing.
+The ring crossings are steering exercises. The orbital calculations in the quizzes use idealized physics.
+
+The original **Full simulator** provides the complete thermodynamics tools documented below.
+Use **Play Orbital Frontier** in the lab sidebar to return to the game.
+
+Further reading includes NASA’s [Saturn facts](https://science.nasa.gov/saturn/facts/),
+[orbits and Kepler’s laws](https://science.nasa.gov/solar-system/orbits-and-keplers-laws/) and
+[rocket thrust equation](https://www1.grc.nasa.gov/beginners-guide-to-aeronautics/rocket-thrust-equation/).
 
 The game needs a WebGL-capable browser. Three.js and the Barlow and Russo One fonts are bundled with their
 licenses in `viz/orbital/vendor/`. No JavaScript build or external asset server is needed.

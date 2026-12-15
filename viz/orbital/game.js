@@ -1,4 +1,6 @@
-import {answer, canFly, fit, loadProgress, missions, mount, parts, worlds} from "./expedition.js";
+import {crossing} from "./crossing.js";
+import {testStand} from "./stand.js";
+import {attempt, available, canFly, fit, hardware, loadProgress, missions, mount, parts, ready, required, unlocked, worlds} from "./expedition.js";
 import {icon} from "./icons.js";
 
 const $ = id => document.getElementById(id);
@@ -8,12 +10,22 @@ let storage=true, save;
 try { save=loadProgress(JSON.parse(localStorage.getItem(storageKey))); }
 catch { save=loadProgress(); storage=false; }
 let mode="menu", sandbox=false, view, audio, toastTimer, current=0, selection, moving, chosen;
-const unlocked=()=>save.completed===missions.length;
-const ready=()=>save.fitted.slice(0,3).every(Boolean);
+let exam, course, upgrades=false;
+const nextPart=()=>required.find(i=>!save.fitted[i]);
 const pad=n=>String(n).padStart(2,"0");
 const btn=(action,label,symbol="",style="")=>`<button class="${style}" data-action="${action}">${symbol?icon(symbol):""}${label}</button>`;
 const tool=(action,name,symbol)=>`<button class="tool" title="${name}" aria-label="${name}" data-action="${action}">${icon(symbol)}</button>`;
 const post=(type,data)=>parent.postMessage({isStreamlitMessage:true,type,...data},"*");
+let ratings={};
+function rating() {
+  const key=hardware.filter(i=>save.fitted[i]).map(i=>parts[i][3]).sort().join(",");
+  return ratings[key];
+}
+window.addEventListener("message",e=>{
+  if(e.source!==parent || e.data?.type!=="streamlit:render" || !e.data.args?.ratings) return;
+  ratings=e.data.args.ratings;
+  if(mode==="build") showRating();
+});
 post("streamlit:componentReady",{apiVersion:1});
 post("streamlit:setFrameHeight",{height:Math.max(1,innerHeight)});
 
@@ -46,7 +58,7 @@ function toast(message) {
 }
 
 function panel(title,content,kicker="Orbital Frontier") {
-  if(mode==="flight") view.pause(true);
+  if(mode==="flight" || mode==="crossing") view.pause(true);
   dialog.innerHTML=`${tool("close","Close","close")}<small>${kicker}</small><h2>${title}</h2>${content}`;
   if(!dialog.open) dialog.showModal();
 }
@@ -60,6 +72,7 @@ dialog.onclick=e=>{ if(e.target===dialog && !dialog.matches(":hover")) close(); 
 
 function stage(next,content) {
   close();
+  $("toast").classList.remove("show");
   mode=next;
   document.body.dataset.page=mode;
   document.body.classList.toggle("still",!save.motion);
@@ -81,9 +94,9 @@ function menu() {
       </div>
       <nav>
         ${row("start",continued?"Continue campaign":"Start campaign","play","primary","next")}
-        ${row("sandbox","Sandbox","planet",unlocked()?"":"locked",unlocked()?"arrow":"lock")}
+        ${row("sandbox","Sandbox","planet",unlocked(save)?"":"locked",unlocked(save)?"arrow":"lock")}
         ${row("help","How to play","book")}
-        ${parent!==window?row("lab","Engine lab","lab"):""}
+        ${parent!==window?row("openStand","Combustion lab","lab"):""}
       </nav>
     </section>
     <div class="tools">${tool("sound",save.sound?"Mute sound":"Enable sound",save.sound?"sound":"mute")}
@@ -97,10 +110,10 @@ function header(title,back,subtitle) {
     <div class="spacer"></div>${btn("help","Help","book","quiet")}${tool("pause","Game menu","pause")}</header>`;
 }
 
-async function start(free) {
-  if(free && !unlocked()) {
-    panel("Sandbox locked",`<p>Complete all five missions to fly freely between 11 worlds, with unlimited fuel and no quizzes.</p>
-      <progress max="5" value="${save.completed}"></progress><p>${save.completed} of 5 missions complete</p>
+async function start(free,lab=false) {
+  if(free && !unlocked(save)) {
+    panel("Sandbox locked",`<p>Complete all ${missions.length} missions to fly freely between 11 worlds, with unlimited fuel and no quizzes.</p>
+      <progress max="${missions.length}" value="${save.completed}"></progress><p>${save.completed} of ${missions.length} missions complete</p>
       ${btn("start","Open hangar","rocket","primary wide")}`,"Free flight");
     return;
   }
@@ -108,7 +121,7 @@ async function start(free) {
     if(!view) {
       document.body.classList.add("loading");
       const {createView}=await import("./view.js");
-      view=createView(canvas,save,quiz,attach);
+      view=createView(canvas,save,arrival,attach,crossingResult,rating);
     }
   } catch(error) {
     console.error(error);
@@ -116,42 +129,59 @@ async function start(free) {
     return;
   } finally {document.body.classList.remove("loading");}
   sandbox=free;
-  if(free && save.mounted) chart();
+  upgrades=ready(save);
+  if(lab) stand.open();
+  else if(free && save.mounted) chart();
   else build();
 }
 
+const stand=testStand({save,get view(){return view;},post,btn,header,stage});
+
 function build() {
-  selection=save.fitted.slice(0,3).indexOf(false);
+  selection=nextPart();
   stage("build",`${header("Assembly hangar","menu",sandbox?"Sandbox":"Campaign")}
     <aside class="tray"></aside>
     <div id="slots"></div>
+    <div id="rating" hidden></div>
     <div class="camera">${tool("zoomIn","Zoom in","plus")}${tool("zoomOut","Zoom out","minus")}
       ${tool("recenter","Reset camera","target")}</div>
-    <div class="rotate">${icon("orbit")} Drag to rotate</div>
+    <div class="rotate">${btn("stand","Combustion lab","lab","benchButton")}</div>
     <footer id="buildbar"></footer>`);
   renderTray();
 }
 
+function showRating() {
+  const data=rating();
+  $("rating").hidden=!ready(save) || !data;
+  if($("rating").hidden) return;
+  $("rating").innerHTML=`<small>Sea-level engine</small>
+    <strong>${(data.thrust/1000).toFixed(2)} kN · ${data.isp.toFixed(0)} s Isp</strong>
+    <sub>Thrust / weight · ${(data.thrust/9806.65).toFixed(2)}</sub><sub>1,000 kg · LOX / methane</sub>`;
+}
+
 function renderTray() {
-  const count=save.fitted.slice(0,3).filter(Boolean).length;
+  showRating();
+  const count=required.filter(i=>save.fitted[i]).length;
   const partCard=(i)=>{
     const [name,symbol,detail]=parts[i];
-    const locked=i>=save.completed+3, fitted=save.fitted[i];
+    const locked=!available(save,i), fitted=save.fitted[i];
     return `<button data-part="${i}" class="part ${fitted?"fitted":""} ${locked?"locked":""}" ${locked?"disabled":""}
       aria-label="${name}, ${locked?"locked":fitted?"remove":"fit"}">
-      <span class="partIcon">${icon(symbol)}</span><span>${name}<sub>${locked?"Complete "+missions[i-3].name:detail}</sub></span>
+      <span class="partIcon">${icon(symbol)}</span><span>${name}<sub>${locked?"Complete "+missions.find(m=>m.reward===i).name:detail}</sub></span>
       ${icon(locked?"lock":fitted?"check":"plus")}</button>`;
   };
-  document.querySelector(".tray").innerHTML=`<h3>Engine parts <b>${count} / 3</b></h3>
-    <div class="parts">${[0,1,2].map(partCard).join("")}</div>
-    <h3>Upgrades <b>${save.completed} / 5</b></h3><div class="parts">${[3,4,5,6,7].map(partCard).join("")}</div>`;
-  $("slots").innerHTML=[0,1,2].map(i=>save.fitted[i]?"":`
+  const list=upgrades?missions.map(m=>m.reward):required;
+  document.querySelector(".tray").innerHTML=`<div class="partTabs">
+    ${btn("engines","Engine "+count+"/6","",upgrades?"":"active")}
+    ${btn("upgrades","Upgrades","",upgrades?"active":"")}</div>
+    <div class="parts">${list.map(partCard).join("")}</div>`;
+  $("slots").innerHTML=required.map(i=>save.fitted[i]?"":`
     <button id="slot${i}" data-slot="${i}" class="slot s${i} ${selection===i?"selected":""}" aria-label="Fit ${parts[i][0]}">
       ${icon("plus")}<span>${parts[i][0]}</span></button>`).join("");
   const action=save.mounted?btn("map",sandbox?"Star map":"Mission map","map","primary")
-    :ready()?btn("mount","Attach engine","rocket","primary attach"):"";
-  $("buildbar").innerHTML=`<div><small>${save.mounted?"Launch ready":ready()?"Step 2 / 2":"Step 1 / 2"}</small>
-    <strong>${save.mounted?"Engine attached":ready()?"Drag the engine up or tap Attach":"Drag parts onto the rocket or tap to fit"}</strong></div>
+    :ready(save)?btn("mount","Attach engine","rocket","primary attach"):"";
+  $("buildbar").innerHTML=`<div><small>${save.mounted?"Launch ready":ready(save)?"Step 2 / 2":"Step 1 / 2"}</small>
+    <strong>${save.mounted?"Engine attached":ready(save)?"Drag the engine up or tap Attach":"Drag parts onto the rocket or tap to fit"}</strong></div>
     <div class="spacer"></div>${save.mounted?btn("detach","Detach","minus","quiet"):""}${action}`;
   view.sync();
 }
@@ -159,10 +189,10 @@ function renderTray() {
 function install(i,value=true) {
   if(!fit(save,i,value)) return;
   persist();
-  selection=save.fitted.slice(0,3).indexOf(false);
+  selection=nextPart();
   view.sync(value?i:-1);
   renderTray();
-  beep(value && ready());
+  beep(value && ready(save));
 }
 
 screen.addEventListener("pointerdown",e=>{
@@ -228,15 +258,15 @@ function chart(inFlight=false) {
     return `<button data-world="${i}" class="node ${locked?"locked":""}" ${locked?"disabled":""}>
       <div class="globe" id="world${i}"></div>
       <strong>${world.name}</strong>
-      <sub>${sandbox?"":locked?icon("lock")+" Locked":i<save.completed?icon("check")+" Cleared":"Mission "+pad(i+1)}</sub>
+      <sub>${sandbox?"":locked?icon("lock")+" "+world.tier:i<save.completed?icon("check")+" Cleared":pad(i+1)+" · "+world.tier}</sub>
     </button>`;
   }).join("");
   if(inFlight) {
     panel("Set a course",`<div class="courses">${worlds.map((w,i)=>btn("course-"+i,w.name,"planet",i===chosen?"active":"")).join("")}</div>`,"Sandbox");
     return;
   }
-  stage("map",`${header(sandbox?"Star map":"Mission map","build",sandbox?"Sandbox":save.completed+" / 5 completed")}
-    <section class="chart ${sandbox?"free":""}">${nodes}</section><footer id="brief"></footer>`);
+  stage("map",`${header(sandbox?"Star map":"Mission map","build",sandbox?"Sandbox":save.completed+" / "+missions.length+" completed")}
+    <section class="chart free ${sandbox?"":"campaign"}">${nodes}</section><footer id="brief"></footer>`);
   selectWorld(chosen);
 }
 
@@ -245,8 +275,9 @@ function selectWorld(i) {
   chosen=i;
   document.querySelectorAll(".node").forEach(n=>n.classList.toggle("selected",+n.dataset.world===i));
   $("brief").innerHTML=`<div><small>${sandbox?"Free flight":"Mission "+pad(i+1)+" · "+missions[i].title}</small>
-    <strong>${worlds[i].name}${sandbox?"":" · "+(i<save.completed?"Replay":"Unlock "+parts[3+i][0])}</strong></div>
-    <div class="spacer"></div>${btn("launch","Launch","rocket","primary")}`;
+    <strong>${worlds[i].name}${sandbox?"":" · "+(i<save.completed?"Replay":"Unlock "+parts[missions[i].reward][0])}</strong></div>
+    <div class="spacer"></div>${!sandbox && missions[i].gates?`<small class="hazard">${missions[i].field} · Manual</small>`:""}
+    ${btn("launch","Launch","rocket","primary")}`;
 }
 
 function launch() {
@@ -267,40 +298,91 @@ function launch() {
   boost.onpointerup=boost.onpointercancel=()=>view.keys.delete("Space");
 }
 
-function quiz() {
+function arrival() {
+  if(missions[current].gates) {
+    stage("quiz",`<section class="quiz panel"><small>Approach · ${worlds[current].name}</small>
+      <h2>${missions[current].field}</h2><p>Take manual control. Fly through each turquoise gap before the debris reaches you.</p>
+      <p>Use A and D, arrows or swipes. Each move shifts one lane. A collision restarts this crossing.</p>
+      ${btn("cross","Begin crossing","rocket","primary wide")}
+      ${btn("assist","Slower crossing","orbit","wide")}${btn("map","Mission map","map","quiet")}</section>`);
+  } else beginQuiz();
+}
+
+function beginCrossing(assist) {
   const m=missions[current];
-  stage("quiz",`<section class="quiz panel"><small>Mission ${pad(current+1)} · ${m.name} orbit</small>
-    <h2>${m.question}</h2>
-    ${m.answers.map((s,i)=>btn("answer-"+i,`<b>${"ABC"[i]}</b>${s}`,"","option")).join("")}
-    <p role="status" id="feedback">Choose one answer to finish the mission.</p>
+  course=crossing(m.gates,current,assist);
+  stage("crossing",`${header(m.field,"leave",m.name+" · Manual flight")}
+    <div class="gateHud"><small id="gateCount"></small>
+    <strong id="gap"></strong><span id="gateTime"></span>
+    <div class="lanes"><i class="lane"></i><i class="lane"></i><i class="lane"></i></div></div>
+    <footer class="crossControls">${btn("left","Left","back")}
+    <strong>A / D · Steer through turquoise</strong>${btn("right","Right","arrow")}</footer>`);
+  view.crossing(course);
+}
+
+function crossingResult(state) {
+  if(state==="clear") {beep(true);beginQuiz();return;}
+  stage("quiz",`<section class="quiz panel"><small>${missions[current].field}</small>
+    <h2>Collision</h2><p>You cleared ${course.passed} of ${missions[current].gates.length} gaps. Start your turn earlier to give the ship time to move.</p>
+    ${btn("cross","Retry crossing","orbit","primary wide")}${btn("assist","Slower crossing","target","wide")}
+    ${btn("map","Mission map","map","quiet")}</section>`);
+}
+
+function beginQuiz() {
+  exam=attempt(save,current);
+  quiz();
+}
+
+function quiz() {
+  const m=missions[current], q=exam.question;
+  stage("quiz",`<section class="quiz panel"><small>${m.name} · ${m.tier} · ${exam.step+1} / ${m.questions.length}</small>
+    <h2 class="question">${q.question}</h2>
+    ${q.answers.map((s,i)=>btn("answer-"+i,`<b>${"ABC"[i]}</b>${s}`,"","option")).join("")}
+    <details><summary>Show hint</summary><p>${q.hint}</p></details>
+    <p role="status" id="feedback"></p>
     ${btn("build","Return to hangar","back","quiet")}</section>`);
 }
 
 function check(i) {
   const repeat=save.completed>current;
-  if(!answer(save,current,i)) {
+  const m=missions[current], q=exam.question;
+  if(!exam.answer(i)) {
     document.querySelector('[data-action="answer-'+i+'"]').disabled=true;
-    $("feedback").textContent="Almost! Try another answer.";
+    $("feedback").textContent="Try again. "+q.hint;
+    return;
+  }
+  beep(true);
+  if(exam.question) {
+    stage("quiz",`<section class="quiz panel"><small>${m.name} · Flight science</small>
+      <h2>Correct!</h2><p>${q.fact}</p>${btn("next","Engineering question","next","primary wide")}</section>`);
     return;
   }
   persist();
-  beep(true);
-  const part=parts[3+current];
-  stage("reward",`<section class="quiz panel"><small>${worlds[current].name} · Mission complete</small>
-    <h2>${repeat?"Flight complete":unlocked()?"Sandbox unlocked!":"Correct!"}</h2>
-    <p>${missions[current].fact}</p><div class="reward">${icon(part[1])}<div><small>${repeat?"Mission reward":"New part unlocked"}</small>
+  const part=parts[m.reward];
+  const final=save.completed===missions.length;
+  stage("reward",`<section class="quiz panel"><small>${m.name} · Mission complete</small>
+    <h2>${repeat?"Flight complete":final?"Campaign complete!":"Correct!"}</h2>
+    <p>${q.fact}</p><div class="reward">${icon(part[1])}<div><small>${repeat?"Mission reward":"New part unlocked"}</small>
     <h3>${part[0]}</h3>${part[2]}</div></div>
-    ${save.fitted[current+3]?"":btn("equip","Equip in hangar","plus","primary wide")}
-    ${btn(unlocked()?"sandbox":"map",unlocked()?"Fly in sandbox":"Mission map","planet","wide")}
+    ${save.fitted[m.reward]?"":btn("equip","Equip in hangar","plus","primary wide")}
+    ${btn(final?"sandbox":"map",final?"Fly in sandbox":"Mission map","planet","wide")}
     ${btn("build","Hangar","back","quiet")}</section>`);
 }
 
 function help() {
+  if(mode==="stand") {
+    panel("Reading a burn",`<p><strong>Thrust</strong> is force. Total impulse is the area under the thrust curve. Specific impulse (Isp) measures how much impulse each unit of propellant weight provides.</p>
+      <p><strong>O/F</strong> is oxygen flow divided by fuel flow. Changing a valve alters the mix, temperature and pressure together.</p>
+      <p><strong>Area ratio</strong> compares exit area to throat area. A larger bell can help in vacuum and lose thrust in dense air.</p>
+      <p><strong>Peak wall</strong> is the hottest wall temperature during full flow. Compare it to the chamber gas temperature to see what the jacket does.</p>
+      ${btn("lab","Open full simulator","lab","wide")}${btn("close","Return to test","back","quiet")}`,"Combustion lab");
+    return;
+  }
   panel("How to play",`<ol>
-    <li><strong>Build your engine.</strong> Drag each part to the rocket or tap it to fit. Tap a fitted part to remove it. Drag the rocket to rotate it.</li>
+    <li><strong>Build your engine.</strong> Drag each part to the rocket or tap it to fit. Tap a fitted part to remove it. Drag the rocket to rotate it. Open the combustion lab to compare hardware, cooling and altitude.</li>
     <li><strong>Attach and launch.</strong> Drag the finished engine up to the hull or tap Attach, open the map and pick a world. Autopilot flies you there.</li>
     <li><strong>Take the controls.</strong> Steer with WASD or drag. Hold space or Boost to speed up. Pilot toggles automatic steering. Thrust toggles power. Press Esc to pause.</li>
-    <li><strong>Collect upgrades.</strong> Answer a quiz in orbit, then equip your reward. Complete five missions to unlock sandbox and set your own course.</li>
+    <li><strong>Collect upgrades.</strong> Steer through marked debris fields with A and D. Solve both science questions in orbit, then equip your reward. Complete all ten missions to unlock sandbox and set your own course.</li>
     </ol><p>Flight speeds and distances are scaled for play.</p>${btn("close","Got it","check","primary wide")}`,"Flight manual");
 }
 
@@ -318,6 +400,10 @@ function pause() {
 
 const actions={
   menu,help,settings,pause,close,build,launch,
+  engines:()=>{upgrades=false;renderTray();},upgrades:()=>{upgrades=true;renderTray();},
+  openStand:()=>start(false,true),stand:()=>stand.open(),resetStand:()=>stand.open(true),fire:()=>stand.fire(),
+  next:quiz,cross:()=>beginCrossing(false),assist:()=>beginCrossing(true),
+  left:()=>course.move(-1),right:()=>course.move(1),
   start:()=>start(false),sandbox:()=>start(true),
   lab:()=>post("streamlit:setComponentValue",{value:"lab",dataType:"json"}),
   sound:()=>{
@@ -329,7 +415,7 @@ const actions={
   motion:()=>{save.motion=!save.motion;document.body.classList.toggle("still",!save.motion);persist();settings();},
   reset:()=>panel("Reset campaign?",`<p>This removes your rocket, rewards and mission progress from this browser.</p>
     ${btn("erase","Reset progress","","primary wide")}${btn("close","Cancel","","wide")}`),
-  erase:()=>{save.completed=0;save.mounted=false;save.fitted.fill(false);persist();menu();},
+  erase:()=>{save.completed=save.legacy=0;save.mounted=false;save.fitted.fill(false);stand.clear();persist();menu();},
   expand:async()=>{
     try { if(document.fullscreenElement) await document.exitFullscreen(); else await document.documentElement.requestFullscreen(); }
     catch {toast("Use your browser’s full screen command.");}
@@ -342,7 +428,7 @@ const actions={
   boost:()=>{},
   leave:()=>panel("End flight?",`<p>Your build and completed missions will be saved.</p>
     ${btn("map","Return to map","map","wide")}${btn("close","Keep flying","rocket","primary wide")}`),
-  equip:()=>{fit(save,current+3);persist();build();view.sync(current+3);toast(parts[current+3][0]+" equipped");},
+  equip:()=>{const id=missions[current].reward;fit(save,id);persist();upgrades=true;build();view.sync(id);toast(parts[id][0]+" equipped");},
 };
 
 document.addEventListener("click",e=>{
@@ -365,6 +451,10 @@ document.addEventListener("click",e=>{
 window.addEventListener("keydown",e=>{
   if(dialog.open) return;
   if(e.key==="Escape" && mode!=="menu") {pause();return;}
+  if(mode==="crossing" && ["KeyA","KeyD","ArrowLeft","ArrowRight"].includes(e.code)) {
+    e.preventDefault();
+    if(!e.repeat) course.move(["KeyA","ArrowLeft"].includes(e.code)?-1:1);
+  }
   if(mode==="flight" && ["KeyA","KeyD","KeyW","KeyS","Space"].includes(e.code)) {
     e.preventDefault();
     view.keys.add(e.code);
@@ -373,6 +463,6 @@ window.addEventListener("keydown",e=>{
 window.addEventListener("keyup",e=>view?.keys.delete(e.code));
 window.addEventListener("blur",()=>view?.keys.clear());
 document.addEventListener("visibilitychange",()=>{
-  if(document.hidden && mode==="flight" && !dialog.open) pause();
+  if(document.hidden && ["flight","crossing"].includes(mode) && !dialog.open) pause();
 });
 menu();

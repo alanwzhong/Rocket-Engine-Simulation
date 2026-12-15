@@ -1,16 +1,18 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {answer, canFly, fit, loadProgress, missions, mount, worlds} from "../viz/orbital/expedition.js";
+import {crossing} from "../viz/orbital/crossing.js";
+import {attempt, available, canFly, fit, loadProgress, missions, mount, required, worlds} from "../viz/orbital/expedition.js";
 
 function assembled() {
   const save = loadProgress();
-  for (let i = 0; i < 3; i++) assert.ok(fit(save, i));
+  for (const part of required) assert.ok(fit(save, part));
   assert.ok(mount(save));
   return save;
 }
 
-test("a complete mounted engine is required and removing any engine part detaches it", () => {
-  for (let i = 0; i < 3; i++) {
+test("removing any engine component requires refitting and remounting", () => {
+  assert.equal(required.length, 6);
+  for (const i of required) {
     const save = assembled();
     assert.ok(canFly(save, 0, false));
     fit(save, i, false);
@@ -23,25 +25,41 @@ test("a complete mounted engine is required and removing any engine part detache
   }
 });
 
-test("every destination gates its own reward and sandbox survives a reload", () => {
+test("the entire science sequence gates each new part, including after reloading", () => {
   let save = assembled();
+  assert.equal(missions.length, 10);
   for (const [i, mission] of missions.entries()) {
     assert.equal(canFly(save, i, true), false);
     assert.equal(canFly(save, i + 1, false), false);
-    assert.equal(fit(save, i + 3), false);
-    assert.equal(answer(save, i, (mission.correct + 1) % 3), false);
-    assert.equal(save.completed, i);
-    assert.ok(answer(save, i, mission.correct));
-    assert.ok(answer(save, i, mission.correct));
+    assert.equal(fit(save, mission.reward), false);
+    const quiz = attempt(save, i);
+    assert.equal(mission.questions.length, 2);
+    for (const q of mission.questions) {
+      assert.ok(q.hint && q.fact && q.answers[q.correct]);
+      assert.equal(quiz.question, q);
+      assert.equal(quiz.answer((q.correct + 1) % 3), false);
+      assert.equal(save.completed, i);
+      assert.ok(quiz.answer(q.correct));
+    }
     assert.equal(save.completed, i + 1);
-    assert.ok(fit(save, i + 3));
+    assert.ok(fit(save, mission.reward));
+    const replay = attempt(save, i);
+    for (const q of mission.questions) assert.ok(replay.answer(q.correct));
+    assert.equal(save.completed, i + 1);
     save = loadProgress(JSON.parse(JSON.stringify(save)));
-    assert.ok(save.fitted[i + 3]);
+    assert.ok(save.fitted[mission.reward]);
   }
   assert.ok(worlds.every((_, i) => canFly(save, i, true)));
   assert.equal(canFly(save, worlds.length, true), false);
   assert.equal(canFly(save, missions.length, false), false);
-  assert.equal(answer(save, -1, 0), false);
+});
+
+test("legacy mounted builds, upgrades and sandbox access survive migration", () => {
+  const migrated = loadProgress({completed:5, mounted:true, fitted:Array(8).fill(true)});
+  assert.ok(migrated.mounted && canFly(migrated, 10, true));
+  assert.ok(available(migrated, 7));
+  assert.ok(loadProgress(migrated).fitted[7]);
+  assert.equal(canFly(loadProgress({...migrated,legacy:0}), 0, true), false);
 });
 
 test("invalid saves cannot install locked upgrades or mount a partial engine", () => {
@@ -50,5 +68,23 @@ test("invalid saves cannot install locked upgrades or mount a partial engine", (
     assert.equal(save.mounted, false);
     assert.equal(save.fitted[3], false);
     assert.equal(canFly(save, 0, true), false);
+  }
+});
+
+test("crossings punish missed gaps and can be cleared with discrete moves on both speeds", () => {
+  for (const [index, {gates}] of missions.entries()) {
+    if (!gates) continue;
+    const idle = crossing(gates, index);
+    assert.equal(idle.tick(4), "hit");
+    for (const slow of [false, true]) {
+      const run = crossing(gates, index, slow);
+      let result;
+      for (let frame=0; frame<2000 && !result; frame++) {
+        run.move(Math.sign(run.next-run.lane));
+        result=run.tick(1/30);
+      }
+      assert.equal(result, "clear");
+      assert.equal(run.passed, gates.length);
+    }
   }
 });
