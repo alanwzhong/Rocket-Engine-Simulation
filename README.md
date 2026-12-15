@@ -10,7 +10,8 @@ inside the test stand to open the original AME 310 simulator.
 
 ## Play
 
-1. Choose **Start campaign**. Drag six engine parts onto the rocket or tap to fit them.
+1. Choose **Start campaign**. Drag each of the six part pictures onto the rocket or its highlighted slot.
+   A blue preview shows where the part goes and turns green when you can release it. You can also tap to fit it.
    Drag the model to rotate it. Use the wheel or zoom buttons to inspect it.
 2. Drag the engine up to the hull or select **Attach engine**. Open the **Mission map**, choose the Moon and launch.
 3. Autopilot steers by default. Drag or use WASD to steer manually. **Pilot** restores automatic steering.

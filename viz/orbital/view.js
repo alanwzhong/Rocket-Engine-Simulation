@@ -3,6 +3,7 @@ import {hangar, launchSite, vehicle} from "./models.js";
 import {solarSystem} from "./space.js";
 import {hardware, parts, ready, required, worlds} from "./expedition.js";
 import {debrisField} from "./debris.js";
+import {makePortraits, partCopy} from "./portraits.js";
 import {tint} from "./hardware.js";
 
 const v = (x=0,y=0,z=0) => new T.Vector3(x,y,z);
@@ -18,6 +19,44 @@ export function createView(canvas, save, onArrival, onAttach, onCrossing, rating
   const room = hangar(scene);
   const pad = launchSite(scene);
   const ship = vehicle(scene);
+  let portrait, placement=null;
+  const hologram=new T.MeshPhongMaterial({color:0x76dcff,emissive:0x237cbb,transparent:true,
+    opacity:.72,depthWrite:false,depthTest:false});
+  function highlight(index,valid=false) {
+    if(placement?.index!==index) {
+      placement?.model?.removeFromParent();
+      placement=null;
+      if(index==null) return;
+      const slot=ship.slots[index];
+      const model=slot ? partCopy(slot) : null;
+      if(model) {
+        model.traverse(node=>{
+          if(node.isMesh) {node.material=hologram;node.renderOrder=5;}
+        });
+        slot.parent.add(model);
+      }
+      placement={index,model};
+    }
+    if(!placement) return;
+    placement.valid=valid;
+    hologram.color.set(valid?0x88ffbb:0x76dcff);
+    hologram.emissive.set(valid?0x279769:0x237cbb);
+  }
+
+  function overRocket(x,y) {
+    // Project the assembly area at the current zoom, including space for the unfinished engine.
+    const [cx,cy]=project(v());
+    const scale=cy-project(v(0,1,0))[1];
+    const [,top]=project(v(0,3.2+ship.hull.position.y,0));
+    const [,bottom]=project(v(0,-2.97+ship.engine.position.y,0));
+    if(Math.abs(x-cx)<=Math.max(55,scale*(y>cy?1.53:1.16)) && y>=top-14 && y<=bottom+20) return true;
+    // Fins and panels can extend beyond the central drop area when viewed side-on.
+    picker.setFromCamera({x:2*x/innerWidth-1,y:1-2*y/innerHeight},camera);
+    const wings=ship.slots.slice(3,6).filter(part=>part.visible);
+    if(placement?.model) wings.push(placement.model);
+    return picker.intersectObjects(wings,true).some(hit=>!hit.object.parent.userData.plume);
+  }
+
   const space = solarSystem(scene);
   const field = debrisField(scene);
   let course=null, replay=null;
@@ -61,6 +100,7 @@ export function createView(canvas, save, onArrival, onAttach, onCrossing, rating
   window.addEventListener("resize",resize);
 
   function show(next, index=0, sandbox=false) {
+    highlight(null);
     const prev=mode;
     mode=next;
     free=sandbox;
@@ -92,6 +132,7 @@ export function createView(canvas, save, onArrival, onAttach, onCrossing, rating
       scene.fog=new T.FogExp2(0x142947,.025);
     }
     if(mode==="build") {
+      portrait??=makePortraits(renderer,ship.slots);
       scene.fog=new T.FogExp2(0x172d4a,.044);
       if(prev!=="build") { zoom=1; yaw=-.31; tilt=.13; }
     }
@@ -139,7 +180,7 @@ export function createView(canvas, save, onArrival, onAttach, onCrossing, rating
     ship.root.rotation.y=yaw+(drag || !save.motion ? 0 : Math.sin(time*.45)*.045);
     const anim=save.motion ? 1-smooth((time-fitTime)*1.9) : 0;
     if(!save.mounted) {
-      ship.engine.position.y=-.2+(engineDrag?.lift ?? 0);
+      ship.engine.position.y=placement?.index===-1 && placement.valid ? .38 : -.2+(engineDrag?.lift ?? 0);
       ship.hull.position.y=.38;
     } else {
       ship.engine.position.y=attaching ? -anim*.2 : 0;
@@ -460,7 +501,8 @@ export function createView(canvas, save, onArrival, onAttach, onCrossing, rating
   function magnify(delta) { zoom=clamp(zoom+delta,.74,1.55); }
   canvas.onwheel=e=>{ if(mode==="build") magnify(-Math.sign(e.deltaY)*.08); };
   return {
-    show,sync,keys,magnify,setCourse,preview,
+    show,sync,keys,magnify,setCourse,preview,highlight,overRocket,
+    portrait(index) {return portrait(index);},
     replay(run) {replay={...run,start:time};},
     crossing(run) {course=run;},
     pause(value) {paused=value;keys.clear();},

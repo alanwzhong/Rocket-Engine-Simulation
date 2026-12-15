@@ -29,6 +29,14 @@ function tube(parent, y, top, base, h, color, x = 0, z = 0) {
   return mesh(parent, new T.CylinderGeometry(top,base,h,48), color, x,y,z);
 }
 
+// Open fittings keep their hollow silhouette when seen from above or below in the tray.
+function sleeve(parent,y,top,base,h,wall,color) {
+  const edge=Math.min(.009,h*.15);
+  const profile=[[base,-h/2+edge],[top,h/2-edge],[top-edge,h/2],[top-wall,h/2],
+    [top-wall,h/2-edge],[base-wall,-h/2+edge],[base-wall,-h/2],[base-edge,-h/2],[base,-h/2+edge]];
+  return mesh(parent,new T.LatheGeometry(profile.map(([r,z])=>new T.Vector2(r,z)),48),color,0,y,0);
+}
+
 function block(parent, x, y, z, w, h, d, color) {
   return mesh(parent, new T.BoxGeometry(w,h,d), color, x,y,z);
 }
@@ -44,6 +52,7 @@ function cap(parent, y, size) {
 
 function plume(parent, y, scale) {
   const p = group(parent,0,y,0);
+  p.userData.plume=true;
   p.scale.setScalar(scale);
   for (const [r,h,color,opacity] of [[.46,2.5,0xff6814,.46],[.37,2.2,0xffbf32,.85],[.29,1.85,0xfffbed,1]]) {
     tube(p,-h/2,r,.01,h,new T.MeshBasicMaterial({color,transparent:true,opacity,depthWrite:false}));
@@ -100,11 +109,11 @@ export function vehicle(scene) {
     tube(pipe,0,.053,.053,.33,i%2 ? gold : alloy,0,.644).rotation.x=.18;
   }
   tube(core,-.55,.49,.34,.59,dark);
-  for (let i=-2;i<=2;i++) tube(cooling,i*.096,.574+i*.02,.574+i*.02,.066,i===0 ? glow(0x39e9fc) : 0x219ecc);
-  tube(bell,.02,.345,.65,.71,steel);
-  for (let i=0;i<4;i++) tube(bell,.24-i*.14,.406+i*.06,.422+i*.06,.038,alloy);
-  tube(bell,-.325,.668,.668,.083,dark);
-  tube(bell,-.37,.55,.55,.018,orange);
+  for (let i=-2;i<=2;i++) sleeve(cooling,i*.096,.574+i*.02,.574+i*.02,.066,.104,i===0 ? glow(0x39e9fc) : 0x219ecc);
+  sleeve(bell,.02,.345,.65,.71,.05,steel);
+  for (let i=0;i<4;i++) sleeve(bell,.24-i*.14,.406+i*.06,.422+i*.06,.038,.032,alloy);
+  sleeve(bell,-.325,.668,.668,.083,.08,dark);
+  sleeve(bell,-.37,.614,.614,.018,.035,orange);
 
   const flames = [plume(bell,-.38,1)];
   for (const side of [-1,1]) {
@@ -130,16 +139,24 @@ export function vehicle(scene) {
       block(wing,side*.33+a*.30,b*.27,0,.28,.245,.12,0x2348a5);
     }
   }
-  tube(antenna,1.82,.034,.049,1.87,steel,.86);
+  tube(antenna,1.82,.034,.049,1.87,alloy,.86);
+  tube(antenna,1.06,.08,.14,.27,steel,.86);
+  tube(antenna,2.61,.098,.069,.13,gold,.86);
   mesh(antenna,new T.SphereGeometry(.12,16,12),glow(0xff3530),.86,2.76,0);
-  tube(ion,-2.78,.69,.69,.14,glow(0x54f5ff));
+  sleeve(ion,-2.78,.69,.69,.14,.092,glow(0x54f5ff));
   const [impeller,film,extension,bearings,insert,pump,injector,valves]=slots.slice(8);
   tube(pump,0,.29,.29,.53,steel);
   tube(pump,-.25,.32,.32,.1,alloy);
-  tube(pump,.22,.32,.32,.09,orange);
+  tube(pump,.225,.32,.32,.1,orange);
   tube(pump,0,.2,.2,.26,alloy,0,.22).rotation.x=Math.PI/2;
   tube(pump,0,.14,.14,.28,dark,0,.23).rotation.x=Math.PI/2;
   tube(injector,0,.8,.8,.088,gold);
+  tube(injector,.044,.69,.69,.008,steel);
+  for(let i=0;i<19;i++) {
+    const r=i<12?.54:i<18?.28:0, a=i*Math.PI/(i<12?6:3);
+    tube(injector,.052,.068,.068,.02,gold,r*Math.cos(a),r*Math.sin(a));
+    tube(injector,.064,.042,.042,.008,dark,r*Math.cos(a),r*Math.sin(a));
+  }
   for(let i=0;i<12;i++) {
     const port=group(injector);
     port.rotation.y=Math.PI*i/6;
@@ -152,11 +169,22 @@ export function vehicle(scene) {
   }
   tube(impeller,-1.39,.153,.153,.08,gold,-.83,.51).rotation.x=Math.PI/2;
   for(let i=0;i<6;i++) block(impeller,-.83,-1.39,.56,.026,.27,.03,steel).rotation.z=i*Math.PI/6;
-  tube(film,-1.72,.72,.72,.09,0x13b7ee);
-  tube(extension,-2.94,.69,.88,.25,steel);
-  tube(extension,-3.07,.9,.9,.066,gold);
+  sleeve(film,-1.72,.72,.72,.09,.127,0x13b7ee);
+  sleeve(extension,-2.94,.69,.88,.25,.069,steel);
+  sleeve(extension,-3.07,.9,.9,.066,.095,gold);
   tube(bearings,-1.39,.22,.22,.1,orange,-.83,.48).rotation.x=Math.PI/2;
-  tube(insert,-1.28,.82,.82,.046,glow(0x9ffdef));
+  tube(bearings,-1.39,.16,.16,.11,dark,-.83,.48).rotation.x=Math.PI/2;
+  for(let i=0;i<10;i++) {
+    const a=i*Math.PI/5;
+    mesh(bearings,new T.SphereGeometry(.027,10,8),alloy,-.83+.186*Math.cos(a),-1.39+.186*Math.sin(a),.535);
+  }
+  sleeve(insert,-1.28,.82,.82,.046,.128,glow(0x9ffdef));
+  for(const [ring,y,r] of [[film,-1.72,.72],[insert,-1.28,.82],[ion,-2.78,.69]]) {
+    for(let i=0;i<12;i++) {
+      const a=i*Math.PI/6;
+      tube(ring,y+.01,.032,.032,.135,ring===ion?steel:alloy,r*.94*Math.cos(a),r*.94*Math.sin(a));
+    }
+  }
   // Test sleeves and bands live outside the flight inventory and are hidden on leaving the stand.
   const liner=group(engine),channels=group(engine),valveSet=group(engine);
   tube(liner,-1.58,.73,.72,.09,alloy);

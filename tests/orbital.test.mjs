@@ -108,3 +108,23 @@ test("the tray respects campaign rewards and only replaces parts in their own sl
   save.completed = missions.length;
   assert.ok([...inventory(catalog,save).values()].every(item=>!item.unlock));
 });
+
+test("every hangar thumbnail has visible hardware and leaves the original model untouched", async () => {
+  const {Scene, Box3} = await import("../viz/orbital/vendor/three.module.min.js");
+  const {vehicle} = await import("../viz/orbital/models.js");
+  const {partCopy} = await import("../viz/orbital/portraits.js");
+  const ship = vehicle(new Scene());
+  for(const i of [...required,...missions.map(m=>m.reward)]) {
+    const original = ship.slots[i];
+    original.visible = false;
+    original.scale.setScalar(.3);
+    const preview = partCopy(original);
+    assert.equal(preview.visible,true);
+    assert.equal(preview.scale.x,1);
+    assert.equal(new Box3().setFromObject(preview).isEmpty(),false);
+    preview.traverse(node=>assert.ok(!node.userData.plume));
+    assert.equal(original.visible,false);
+    assert.equal(original.scale.x,.3);
+  }
+  assert.ok(ship.flames.every(flame=>flame.parent));
+});

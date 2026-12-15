@@ -73,6 +73,7 @@ dialog.oncancel=e=>{e.preventDefault();close();};
 dialog.onclick=e=>{ if(e.target===dialog && !dialog.matches(":hover")) close(); };
 
 function stage(next,content) {
+  cancelMove();
   close();
   $("toast").classList.remove("show");
   mode=next;
@@ -162,28 +163,35 @@ function showRating() {
 }
 
 function renderTray() {
+  pointToPart(null);
   showRating();
+  const tray=document.querySelector(".tray");
+  const previous=tray.querySelector(".parts");
+  const sameList=previous?.dataset.list===String(upgrades);
+  const left=sameList?previous.scrollLeft:0, top=sameList?tray.scrollTop:0;
   const count=required.filter(i=>save.fitted[i]).length;
   const partCard=(i)=>{
-    const [name,symbol,detail]=parts[i];
+    const [name,,detail]=parts[i];
     const locked=!available(save,i), fitted=save.fitted[i];
     return `<button data-part="${i}" class="part ${fitted?"fitted":""} ${locked?"locked":""}" ${locked?"disabled":""}
       aria-label="${name}, ${locked?"locked":fitted?"remove":"fit"}">
-      <span class="partIcon">${icon(symbol)}</span><span>${name}<sub>${locked?"Complete "+missions.find(m=>m.reward===i).name:detail}</sub></span>
-      ${icon(locked?"lock":fitted?"check":"plus")}</button>`;
+      ${view.portrait(i)}<span>${name}<sub>${locked?"Complete "+missions.find(m=>m.reward===i).name:detail}</sub></span>
+      ${locked || fitted?icon(locked?"lock":"check"):'<i class="grip" aria-hidden="true"></i>'}</button>`;
   };
   const list=upgrades?missions.map(m=>m.reward):required;
-  document.querySelector(".tray").innerHTML=`<div class="partTabs">
+  tray.innerHTML=`<div class="partTabs">
     ${btn("engines","Engine "+count+"/6","",upgrades?"":"active")}
     ${btn("upgrades","Upgrades","",upgrades?"active":"")}</div>
-    <div class="parts">${list.map(partCard).join("")}</div>`;
+    <div class="parts" data-list="${upgrades}">${list.map(partCard).join("")}</div>`;
+  tray.scrollTop=top;
+  tray.querySelector(".parts").scrollLeft=left;
   $("slots").innerHTML=required.map(i=>save.fitted[i]?"":`
     <button id="slot${i}" data-slot="${i}" class="slot s${i} ${selection===i?"selected":""}" aria-label="Fit ${parts[i][0]}">
       ${icon("plus")}<span>${parts[i][0]}</span></button>`).join("");
   const action=save.mounted?btn("map",sandbox?"Star map":"Mission map","map","primary")
-    :ready(save)?btn("mount","Attach engine","rocket","primary attach"):"";
+    :ready(save)?btn("mount",view.portrait(-1)+"Attach engine","","primary attach"):"";
   $("buildbar").innerHTML=`<div><small>${save.mounted?"Launch ready":ready(save)?"Step 2 / 2":"Step 1 / 2"}</small>
-    <strong>${save.mounted?"Engine attached":ready(save)?"Drag the engine up or tap Attach":"Drag parts onto the rocket or tap to fit"}</strong></div>
+    <strong>${save.mounted?"Engine attached":ready(save)?"Drag the engine up or tap Attach":"Drag a part to the rocket or tap to fit"}</strong></div>
     <div class="spacer"></div>${save.mounted?btn("detach","Detach","minus","quiet"):""}${action}`;
   view.sync();
 }
@@ -197,52 +205,86 @@ function install(i,value=true) {
   beep(value && ready(save));
 }
 
+// The preview is separate from the saved build until a valid drop.
+function pointToPart(i) {
+  view.highlight(i);
+  for(const slot of $("slots").children) slot.classList.toggle("target",+slot.dataset.slot===i);
+  $("slots").classList.toggle("aiming",i!=null);
+}
+
+function inspectCard(e) {
+  if(mode!=="build" || moving || e.pointerType==="touch") return;
+  const card=e.target.closest("[data-part]");
+  if(!card || card.disabled || save.fitted[card.dataset.part]) return;
+  if(card.contains(e.relatedTarget)) return;
+  const entering=e.type==="pointerover" || e.type==="focusin";
+  pointToPart(entering?+card.dataset.part:null);
+}
+for(const event of ["pointerover","pointerout","focusin","focusout"]) screen.addEventListener(event,inspectCard);
+
 screen.addEventListener("pointerdown",e=>{
   const card=e.target.closest("[data-part],.attach");
-  if(!card || card.disabled || e.button!==0) return;
+  if(!card || card.disabled || e.button!==0 || moving) return;
   const i=card.classList.contains("attach")?-1:+card.dataset.part;
+  if(save.fitted[i]) return;
   card.setPointerCapture(e.pointerId);
-  moving={card,i,x:e.clientX,y:e.clientY};
+  moving={card,i,pointer:e.pointerId,x:e.clientX,y:e.clientY};
 });
+
+function matchesDrop(e) {
+  const target=document.elementFromPoint(e.clientX,e.clientY);
+  const slot=target?.closest("[data-slot]");
+  if(slot) return +slot.dataset.slot===moving.i;
+  return target===canvas && view.overRocket(e.clientX,e.clientY);
+}
+
 screen.addEventListener("pointermove",e=>{
-  if(!moving) return;
+  if(!moving || moving.pointer!==e.pointerId) return;
   const {card,i,x,y}=moving;
   if(!moving.ghost && Math.hypot(e.clientX-x,e.clientY-y)>7) {
-    moving.ghost=card.cloneNode(true);
-    moving.ghost.classList.add("ghost");
+    moving.ghost=document.createElement("div");
+    moving.ghost.className="partGhost";
+    moving.ghost.innerHTML=view.portrait(i);
     document.body.append(moving.ghost);
-    $("slot"+i)?.classList.add("target");
-    canvas.classList.add("dropping");
+    card.classList.add("lifting");
+    $("toast").classList.remove("show");
+    pointToPart(i);
   }
   if(moving.ghost) {
+    const valid=matchesDrop(e);
     moving.ghost.style.left=e.clientX+"px";
-    moving.ghost.style.top=e.clientY+"px";
+    moving.ghost.style.top=Math.max(e.clientY,104)+"px";
+    moving.ghost.classList.toggle("flip",e.clientX>innerWidth-115);
+    moving.ghost.classList.toggle("valid",valid);
+    view.highlight(i,valid);
   }
 });
 
-function finishDrag(e) {
+function cancelMove() {
   if(!moving) return;
-  const {card,i,ghost}=moving;
+  const {ghost,card}=moving;
   moving=null;
   if(!ghost) return;
   ghost.remove();
-  canvas.classList.remove("dropping");
-  $("slot"+i)?.classList.remove("target");
+  card.classList.remove("lifting");
+  pointToPart(null);
   card.dataset.dragged="true";
   setTimeout(()=>delete card.dataset.dragged,350);
-  if(e.type==="pointercancel") return;
-  const target=document.elementFromPoint(e.clientX,e.clientY);
-  const slot=target?.closest("[data-slot]");
-  const narrow=(innerWidth<=720 || innerWidth/innerHeight<=.75) && innerHeight>550;
-  const cx=innerWidth/2+(narrow?0:105),cy=innerHeight/2-(narrow?59:4);
-  const onShip=target===canvas && Math.abs(e.clientX-cx)<Math.min(190,innerWidth*.26) && Math.abs(e.clientY-cy)<innerHeight*.42;
-  if((slot && +slot.dataset.slot===i) || onShip) {
+}
+
+function finishDrag(e) {
+  if(!moving || e.pointerId!==moving.pointer) return;
+  const {i,ghost}=moving;
+  const accepted=ghost && e.type==="pointerup" && matchesDrop(e);
+  cancelMove();
+  if(!ghost || e.type!=="pointerup") return;
+  if(accepted) {
     if(i===-1) attach();
     else install(i);
   } else toast(i<0?"Drop the engine onto the rocket.":"Drop "+parts[i][0]+" onto the rocket or its matching slot.");
 }
-screen.addEventListener("pointerup",finishDrag);
-screen.addEventListener("pointercancel",finishDrag);
+for(const event of ["pointerup","pointercancel","lostpointercapture"]) screen.addEventListener(event,finishDrag);
+window.addEventListener("blur",cancelMove);
 
 function attach() {
   if(!mount(save)) return;
@@ -381,7 +423,7 @@ function help() {
     return;
   }
   panel("How to play",`<ol>
-    <li><strong>Build your engine.</strong> Drag each part to the rocket or tap it to fit. Tap a fitted part to remove it. Drag the rocket to rotate it. Open the combustion lab to compare hardware, cooling and altitude.</li>
+    <li><strong>Build your engine.</strong> Drag a part’s picture to the rocket or its highlighted slot. Green means it fits. You can also tap a part to fit or remove it. Drag the rocket to rotate it. Open the combustion lab to compare hardware, cooling and altitude.</li>
     <li><strong>Attach and launch.</strong> Drag the finished engine up to the hull or tap Attach, open the map and pick a world. Autopilot flies you there.</li>
     <li><strong>Take the controls.</strong> Steer with WASD or drag. Hold space or Boost to speed up. Pilot toggles automatic steering. Thrust toggles power. Press Esc to pause.</li>
     <li><strong>Collect upgrades.</strong> Steer through marked debris fields with A and D. Solve both science questions in orbit, then equip your reward. Complete all ten missions to unlock sandbox and set your own course.</li>
@@ -452,7 +494,7 @@ document.addEventListener("click",e=>{
 
 window.addEventListener("keydown",e=>{
   if(dialog.open) return;
-  if(e.key==="Escape" && mode!=="menu") {pause();return;}
+  if(e.key==="Escape" && mode!=="menu") {if(moving) cancelMove(); else pause();return;}
   if(mode==="crossing" && ["KeyA","KeyD","ArrowLeft","ArrowRight"].includes(e.code)) {
     e.preventDefault();
     if(!e.repeat) course.move(["KeyA","ArrowLeft"].includes(e.code)?-1:1);
