@@ -9,7 +9,7 @@ import json
 
 import pytest
 
-from game.test_stand import fire_engine, launch_ratings, stand_config
+from game.test_stand import CATALOG, fire_engine, launch_ratings, stand_config
 
 BASE = {"fuel": "methane", "fuelValve": 100, "oxygenValve": 100, "ratio": 8, "altitude": 0}
 
@@ -51,3 +51,28 @@ def test_flight_ratings_match_the_test_stand():
         run = fire_engine(dict(BASE, upgrades=key.split(",") if key else []))
         assert ratings[key]["thrust"] == pytest.approx(run["values"]["thrust"] * 1000, rel=1e-4)
         assert ratings[key]["isp"] == pytest.approx(run["values"]["isp"], rel=1e-4)
+
+
+@pytest.mark.parametrize("slot,metric", [("pump", "pressure"), ("film", "wall"), ("extension", "ratio"),
+                                         ("bearings", "pump"), ("injector", "flow"), ("liner", "wall"),
+                                         ("channels", "coolantDrop"), ("valves", "of")])
+def test_every_tray_variant_changes_the_simulation(slot, metric):
+    """Each tray option changes its advertised parameter relative to stock and other variants."""
+    values = [fire_engine(BASE)["values"][metric]]
+    for item in CATALOG[slot]["items"]:
+        run = fire_engine(dict(BASE, upgrades=[item["id"]]))
+        values.append(run["values"][metric])
+    assert len(set(round(value, 2) for value in values)) == 4
+
+
+def test_slot_validation_and_combined_hardware():
+    """Different categories can coexist, while conflicting or duplicate selections are invalid."""
+    for upgrades in (["pump", "pump_eco"], ["film", "film"], ["unknown"]):
+        with pytest.raises(ValueError):
+            stand_config(dict(BASE, upgrades=upgrades))
+    fitted = [group["items"][-1]["id"] for group in CATALOG.values()]
+    assert len(set(fitted)) == 8
+    result = fire_engine(dict(BASE, upgrades=fitted))
+    assert result["values"]["wallLimit"] == 1200
+    assert result["values"]["ratio"] == 16
+    json.dumps(result, allow_nan=False)

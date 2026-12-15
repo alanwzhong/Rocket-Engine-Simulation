@@ -17,6 +17,7 @@ const btn=(action,label,symbol="",style="")=>`<button class="${style}" data-acti
 const tool=(action,name,symbol)=>`<button class="tool" title="${name}" aria-label="${name}" data-action="${action}">${icon(symbol)}</button>`;
 const post=(type,data)=>parent.postMessage({isStreamlitMessage:true,type,...data},"*");
 let ratings={};
+const catalog={};
 function rating() {
   const key=hardware.filter(i=>save.fitted[i]).map(i=>parts[i][3]).sort().join(",");
   return ratings[key];
@@ -24,6 +25,7 @@ function rating() {
 window.addEventListener("message",e=>{
   if(e.source!==parent || e.data?.type!=="streamlit:render" || !e.data.args?.ratings) return;
   ratings=e.data.args.ratings;
+  Object.assign(catalog,e.data.args.catalog);
   if(mode==="build") showRating();
 });
 post("streamlit:componentReady",{apiVersion:1});
@@ -135,7 +137,7 @@ async function start(free,lab=false) {
   else build();
 }
 
-const stand=testStand({save,get view(){return view;},post,btn,header,stage});
+const stand=testStand({save,get view(){return view;},post,btn,header,stage,catalog,notify:toast});
 
 function build() {
   selection=nextPart();
@@ -371,7 +373,7 @@ function check(i) {
 
 function help() {
   if(mode==="stand") {
-    panel("Reading a burn",`<p><strong>Thrust</strong> is force. Total impulse is the area under the thrust curve. Specific impulse (Isp) measures how much impulse each unit of propellant weight provides.</p>
+    panel("Reading a burn",`<p>Drag a tray item onto the engine or its matching slot. A new part replaces the old one. Select a fitted slot to browse alternatives. Open Conditions to adjust altitude and propellants.</p><p><strong>Thrust</strong> is force. Total impulse is the area under the thrust curve. Specific impulse (Isp) measures how much impulse each unit of propellant weight provides.</p>
       <p><strong>O/F</strong> is oxygen flow divided by fuel flow. Changing a valve alters the mix, temperature and pressure together.</p>
       <p><strong>Area ratio</strong> compares exit area to throat area. A larger bell can help in vacuum and lose thrust in dense air.</p>
       <p><strong>Peak wall</strong> is the hottest wall temperature during full flow. Compare it to the chamber gas temperature to see what the jacket does.</p>

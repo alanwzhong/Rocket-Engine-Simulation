@@ -1,0 +1,111 @@
+/* The center stays open for direct manipulation of the engine. */
+#bench {bottom:116px}
+#bench aside {display:flex;flex-direction:column;padding:0;overflow:hidden}
+#bench .setup {width:clamp(273px,26vw,382px)}
+#bench .report {width:clamp(282px,25vw,386px)}
+.benchTabs {display:flex;flex-shrink:0;padding:9px;gap:6px;background:#0b1d35b0;border-bottom:1px solid var(--line)}
+.benchTabs button,.hardwareActions button {flex:1;min-height:39px;padding:0 6px;font-size:13px;letter-spacing:.035em}
+.mobileTabs {display:none}
+#inventory,#fitted {padding:0 14px 13px;display:flex;flex-direction:column;flex:1;min-height:0}
+#items,#sockets,#conditions,#report {overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#4c7caa transparent}
+#items,#sockets {margin-inline:-4px;padding:3px 4px 5px;scroll-padding:6px}
+#items {flex:1}
+#conditions,#report {padding:18px}
+#bench[data-left=tray] #conditions,#bench[data-left=conditions] #inventory,
+#bench[data-right=fitted] #report,#bench[data-right=results] #fitted {display:none}
+#category {margin:14px 0 7px;flex-shrink:0}
+.trayHint,.bench .trayNote {font-size:14px;color:#b6d3ee}
+#items h4 {margin:16px 0 8px;font:800 13px Barlow;letter-spacing:.12em;color:#83dcff;text-transform:uppercase}
+#items h4:first-child {margin-top:10px}
+.component,.socket {display:flex;align-items:center;justify-content:flex-start;border-radius:9px;
+  background:linear-gradient(155deg,#24476b,#142e4c);border:1px solid #6a91b76b;margin-bottom:7px}
+.component,.chooseSlot {gap:11px;width:100%;text-transform:none;text-align:left;font:800 16px/1.18 Barlow;
+  letter-spacing:0;padding:9px 10px;justify-content:flex-start}
+.component {min-height:64px;cursor:grab;touch-action:pan-y;box-shadow:inset 0 1px #ffffff10,0 2px 3px #04132e5e}
+.component.chosen {border-color:#57dac3;background:linear-gradient(145deg,#1b525d,#123749)}
+.component:disabled {opacity:.65}
+.component small {font-size:10px;margin-top:4px;color:#ffc17d}
+.component>svg,.grip,.stock {flex-shrink:0;margin-left:auto}
+.component>svg {width:17px;height:17px;color:#8eead6}
+.component:disabled>svg {color:#abc1d9}
+.component sub,.chooseSlot sub {font:600 13px/1.17 Barlow;color:#b5d0ec;display:block;margin:4px 0 0;letter-spacing:0}
+.mini {flex-shrink:0;width:40px;height:40px;display:grid;place-items:center;color:var(--tint);
+  border-radius:8px;background:radial-gradient(ellipse at top,#193a58,#07172c);box-shadow:inset 0 0 0 1px #83b6e333}
+.component .mini {touch-action:none}
+.mini svg {width:25px;height:25px}
+.grip {height:36px;width:19px;background:radial-gradient(circle,#9bbad6 1.2px,transparent 1.5px) center / 7px 7px;touch-action:none}
+.fitTitle {flex-shrink:0;display:flex;align-items:center;justify-content:space-between;padding:17px 0 10px}
+.fitTitle h3 {margin:0;font-size:17px}
+.fitTitle small {font-size:13px}
+.socket {background:#0b1f3894;border:1px dashed #537494;gap:3px;padding-right:8px;transition:background .15s}
+.socket.occupied {background:#103945;border:1px solid #338979}
+.socket.occupied sub {color:#83eedc}
+.socket .chooseSlot,.socket .removeItem {min-height:0;color:#ecf5ff;background:none;box-shadow:none;border:none}
+.socket .chooseSlot {padding:7px 0 7px 9px;gap:9px;font-size:15px;flex:1}
+.socket .chooseSlot sub {margin-top:2px}
+.socket .chooseSlot:hover {transform:none}
+.socket .mini {width:33px;height:33px}
+.socket .mini svg {width:21px;height:21px}
+.stock {text-transform:uppercase;font-size:10px;letter-spacing:.09em;color:#9db4d1;font-weight:800}
+.socket .removeItem {height:32px;width:32px;padding:0;font-size:13px;color:#a8e6de}
+.socket .removeItem:hover {background:#31556a}
+.hardwareActions {display:flex;gap:8px;flex-shrink:0;margin-top:auto;padding-top:8px}
+.hardwareActions button {font-size:12px;min-height:36px}
+.hardwareActions button:last-child {flex:1.8}
+#engineTarget {position:absolute;z-index:1;top:47%;left:50%;transform:translate(-50%,-50%);pointer-events:none;
+  border-radius:32px;width:min(38vw,59vh);height:clamp(230px,54vh,52vw);opacity:0;transition:opacity .16s}
+#engineTarget.receiving,.socket.receiving {background:#1ceacf16;border:2px dashed #5dffe0;box-shadow:inset 0 0 48px #2cdad533;opacity:1}
+.socket.receiving {border-width:1px;background:#185360}
+#dropHint {display:block;width:fit-content;margin:-17px auto 0;padding:7px 14px;border:1px solid #4ee6ce;
+  border-radius:8px;background:#09223c;color:#80ffdb;font-size:15px;font-weight:800;text-align:center}
+.floatingPart {position:fixed;z-index:20;pointer-events:none;transform:translate(-43%, -115%) rotate(-3deg);
+  width:240px;opacity:.96;box-shadow:0 10px 35px #03091896;border-color:var(--tint)}
+.floatingPart.valid {border-color:#71ffcf;background:linear-gradient(#145461,#15394c)}
+#benchSpec {text-transform:capitalize;margin-top:4px}
+[data-page=stand] #toast {bottom:17%;max-width:34vw}
+@media(max-width:1050px) {
+  #bench .setup,#bench .report {width:28.5vw}
+  .component {font-size:15px;gap:8px;padding-inline:8px}
+  .component sub,.chooseSlot sub {font-size:12px}
+  .socket .chooseSlot {font-size:14px}
+  #inventory,#fitted {padding-inline:10px}
+  .benchTabs button {font-size:12px}
+  .stock {display:none}
+}
+@media(max-width:850px) and (min-height:551px) {
+  #bench {display:flex;flex-direction:column;bottom:88px;gap:5px;overflow:hidden}
+  .mobileTabs {display:flex;pointer-events:auto;border-radius:9px;background:#0c203bee;padding:5px;gap:4px}
+  .benchTabs button {font-size:11px;padding:0 3px;min-height:35px}
+  .benchTabs button:nth-child(2) {flex:1.2}
+  #bench aside>.benchTabs,#bench[data-visible=left] .report,#bench[data-visible=right] .setup {display:none}
+  #bench .setup,#bench .report {width:100%;margin:0;flex:1;min-height:0}
+  #bench #category {margin:9px 0 5px}
+  #engineTarget {top:157px;height:157px;width:min(79vw,260px)}
+  #dropHint {font-size:13px}
+  .component {min-height:57px;padding:6px 10px}
+  #items {padding-right:15px}
+  .trayHint {font-size:13px}
+  .grip {width:25px}
+  .component span:nth-child(2) {flex:1}
+  [data-page=stand] #toast {top:186px;bottom:auto;max-width:92vw;width:max-content;padding:8px 14px}
+  #benchSpec {font-size:11px}
+  [data-page=stand] footer {min-height:79px;padding:8px 11px}
+  [data-page=stand] footer button {padding:0 8px;flex-shrink:0}
+  #dirty {letter-spacing:.03em}
+  .stock {display:block}
+}
+@media(max-height:550px) and (orientation:landscape) {
+  #bench {bottom:64px}
+  #bench .setup,#bench .report {width:31vw}
+  .component {min-height:42px;padding:6px;font-size:13px}
+  .component sub,.chooseSlot sub {font-size:10px}
+  .mini {width:28px;height:28px}
+  .mini svg {width:20px;height:20px}
+  .benchTabs {padding:4px}
+  .benchTabs button {font-size:10px;min-height:28px}
+  #category {margin:5px 0;font-size:13px}
+  .trayHint,#benchSpec,.grip {display:none}
+  .fitTitle {padding:6px 0}
+  .fitTitle h3 {font-size:12px}
+  .hardwareActions button {min-height:26px;font-size:10px}
+}

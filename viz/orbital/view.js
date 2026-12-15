@@ -3,6 +3,7 @@ import {hangar, launchSite, vehicle} from "./models.js";
 import {solarSystem} from "./space.js";
 import {hardware, parts, ready, required, worlds} from "./expedition.js";
 import {debrisField} from "./debris.js";
+import {tint} from "./hardware.js";
 
 const v = (x=0,y=0,z=0) => new T.Vector3(x,y,z);
 const clamp = T.MathUtils.clamp;
@@ -105,6 +106,7 @@ export function createView(canvas, save, onArrival, onAttach, onCrossing, rating
   }
 
   function sync(part=-1, mount=false) {
+    ship.dress();
     ship.slots.forEach((p,i)=>{p.visible=save.fitted[i];p.scale.setScalar(1);});
     if(part>=0 || mount) {
       fitting=part;
@@ -333,14 +335,18 @@ export function createView(canvas, save, onArrival, onAttach, onCrossing, rating
     });
   }
 
-  function preview(settings) {
+  function preview(settings,items) {
     replay=null;
+    const options=Object.fromEntries(items.map(item=>[item.slot,{...item,color:tint(item)}]));
+    if(!settings.cooling) delete options.channels;
+    ship.dress(options);
     ship.slots.forEach((p,i)=>p.visible=required.includes(i) || (hardware.includes(i) &&
-      settings.upgrades.includes(parts[i][3])));
+      !!options[parts[i][3]]));
     ship.slots[1].visible=settings.cooling;
     ship.flames[0].visible=exhaust.visible=false;
     ship.slots[2].scale.x=ship.slots[2].scale.z=Math.sqrt(settings.ratio/8);
-    ship.slots[10].scale.x=ship.slots[10].scale.z=ship.slots[2].scale.x;
+    ship.slots[10].scale.x=ship.slots[10].scale.z=
+      ship.slots[2].scale.x*Math.sqrt((options.extension?.value || 2)/2);
     ship.flames[0].children.forEach((m,i)=>m.material.color.set([0xff6814,0xffbf32,0xfffbed][i]));
   }
 

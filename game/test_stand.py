@@ -6,9 +6,12 @@ Keep only a small set of telemetry samples for the browser.
 """
 from __future__ import annotations
 
+import json
 import math
+from dataclasses import replace
 from functools import lru_cache
 from itertools import combinations
+from pathlib import Path
 
 import numpy as np
 
@@ -19,7 +22,10 @@ from core.nozzle import NozzleGeometry
 
 
 FUELS = {"methane": "LOX / Methane", "hydrogen": "LOX / Hydrogen", "kerosene": "LOX / RP-1 (kerosene)"}
+# Only the five campaign rewards participate in the flight ratings table.
 UPGRADES = {"pump", "film", "extension", "bearings", "injector"}
+CATALOG = json.loads(Path(__file__).with_name("stand_parts.json").read_text(encoding="utf-8"))
+_OPTIONS = {item["id"]: (slot, item["value"]) for slot, group in CATALOG.items() for item in group["items"]}
 
 
 def _number(settings, key, low, high):
@@ -34,24 +40,37 @@ def stand_config(settings):
     if not isinstance(settings, dict) or settings.get("fuel") not in FUELS:
         raise ValueError("Invalid test settings")
     upgrades = settings.get("upgrades", [])
-    if not isinstance(upgrades, list) or not set(upgrades) <= UPGRADES:
+    if not isinstance(upgrades, list) or len(upgrades) > len(CATALOG):
         raise ValueError("Invalid engine options")
-    ratio = _number(settings, "ratio", 3, 12) * (2 if "extension" in upgrades else 1)
+    selected = {}
+    for item in upgrades:
+        if not isinstance(item, str) or item not in _OPTIONS:
+            raise ValueError("Unknown test item")
+        slot, value = _OPTIONS[item]
+        if slot in selected:
+            raise ValueError("Only one part fits in each slot")
+        selected[slot] = value
+    ratio = _number(settings, "ratio", 3, 12) * selected.get("extension", 1)
     cfg = FullEngineConfig(PROPELLANTS[FUELS[settings["fuel"]]], NozzleGeometry(0.060, ratio),
                            ambient_pressure=pressure(_number(settings, "altitude", 0, 86) * 1000),
                            fuel_valve=_number(settings, "fuelValve", 55, 100) / 100,
                            ox_valve=_number(settings, "oxygenValve", 55, 100) / 100,
                            cooling="none" if settings.get("cooling") is False else "regen")
-    if "pump" in upgrades:
-        cfg.p_fuel_supply *= 1.1
-        cfg.p_ox_supply *= 1.1
-    if "film" in upgrades:
-        cfg.film_fraction = 0.1
-    if "bearings" in upgrades:
-        cfg.pump_efficiency = 0.8
-    if "injector" in upgrades:
-        cfg.inj_cda_fuel *= 1.15
-        cfg.inj_cda_ox *= 1.15
+    cfg.p_fuel_supply *= selected.get("pump", 1)
+    cfg.p_ox_supply *= selected.get("pump", 1)
+    cfg.film_fraction = selected.get("film", 0)
+    cfg.pump_efficiency = selected.get("bearings", cfg.pump_efficiency)
+    cfg.inj_cda_fuel *= selected.get("injector", 1)
+    cfg.inj_cda_ox *= selected.get("injector", 1)
+    fuel, oxygen = selected.get("valves", (1, 1))
+    cfg.valve_cda_fuel *= fuel
+    cfg.valve_cda_ox *= oxygen
+    liner = selected.get("liner", cfg.jacket.material)
+    cfg.jacket = replace(cfg.jacket, channel_height=cfg.jacket.channel_height * selected.get("channels", 1))
+    if liner == "thin":
+        cfg.jacket = replace(cfg.jacket, wall_thickness=cfg.jacket.wall_thickness / 2)
+    else:
+        cfg.jacket = replace(cfg.jacket, material=liner)
     return cfg
 
 
@@ -66,7 +85,8 @@ def fire_engine(settings):
         "wall": result.T_wg_max[result.full_burn()].max(), "pump": result.pump_power[k] / 1000,
         "of": result.of_in[k], "flow": result.mdot_out[k], "ambient": cfg.ambient_pressure / 1000,
         "exit": result.pe[k] / 1000, "impulse": result.total_impulse / 1000,
-        "ratio": cfg.nozzle.expansion_ratio,
+        "ratio": cfg.nozzle.expansion_ratio, "wallLimit": cfg.jacket.T_wall_limit,
+        "coolantDrop": result.dp_jacket[k] / 1e5,
     }
     if not all(math.isfinite(x) for x in metrics.values()) or not np.isfinite(result.thrust).all():
         raise ValueError("No valid operating point")

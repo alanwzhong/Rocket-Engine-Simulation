@@ -34,7 +34,7 @@ from core.atmosphere import pressure as atm_pressure
 from core import validation, performance, export, sweep, investigations
 from core.turbopump import delivered_power
 from game.missions import GAUGE_TARGETS, MISSIONS, mission_config
-from game.test_stand import fire_engine, launch_ratings
+from game.test_stand import CATALOG, fire_engine, launch_ratings
 from game import campaign, quiz, achievements as ach, assembly as asm, flight_missions as fm
 from viz import plots, diagram, scene3d, explorer as xview, workbench, replay, menu_art
 
@@ -2706,7 +2706,7 @@ if ss.get("nav", "Orbital Frontier") == "Orbital Frontier":
     </style>
     """, unsafe_allow_html=True)
     previous = ss.get("_stand_result", {})
-    event = _game_component(key="orbital_game", stand=previous, ratings=launch_ratings())
+    event = _game_component(key="orbital_game", stand=previous, ratings=launch_ratings(), catalog=CATALOG)
     if event == "lab":
         go_to("Main Menu")
         st.rerun()

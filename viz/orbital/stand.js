@@ -1,4 +1,5 @@
-import {available, hardware, missions, parts, ready} from "./expedition.js";
+import {hardware, parts, ready} from "./expedition.js";
+import {inventory, mountTray, trayMarkup} from "./hardware.js";
 
 const defaults={fuel:"methane",altitude:0,ratio:8,fuelValve:100,oxygenValve:100,cooling:true};
 const metrics=[
@@ -6,6 +7,7 @@ const metrics=[
   ["wall","Peak wall","K",0], ["pressure","Chamber","bar",2], ["pump","Pump power","kW",1],
   ["of","O/F ratio","",2], ["flow","Mass flow","kg/s",2], ["ambient","Ambient","kPa",3],
   ["exit","Exit pressure","kPa",2], ["impulse","Total impulse","kN·s",2], ["ratio","Exit / throat","",1],
+  ["wallLimit","Wall limit","K",0], ["coolantDrop","Coolant Δp","bar",2],
 ];
 const $=id=>document.getElementById(id);
 
@@ -23,12 +25,12 @@ function graph(result) {
     </svg>`;
 }
 
-function summary(s) {
-  const options=hardware.filter(i=>s.upgrades.includes(parts[i][3])).map(i=>parts[i][0]);
+function summary(s,items) {
+  const options=s.upgrades.map(id=>items.get(id).name);
   return `${s.fuel} · ${s.altitude} km · fuel ${s.fuelValve}% · oxygen ${s.oxygenValve}% · base ratio ${s.ratio} · ${s.cooling?"regen":"uncooled"} · ${options.join(", ")||"stock"}`;
 }
 
-function report(run,previous) {
+function report(run,previous,items,catalog) {
   const {values,regime,warnings}=run;
   const rows=metrics.map(([key,label,unit,decimals])=>{
     const delta=previous ? values[key]-previous.values[key] : 0;
@@ -39,6 +41,12 @@ function report(run,previous) {
   let insight="";
   if(baseline) {
     const changed=Object.keys(baseline).filter(k=>JSON.stringify(baseline[k])!==JSON.stringify(run.settings[k]));
+    if(changed.includes("upgrades")) {
+      const ids=[...baseline.upgrades,...run.settings.upgrades].filter(id=>baseline.upgrades.includes(id)!==run.settings.upgrades.includes(id));
+      const slots=new Set(ids.map(id=>items.get(id).slot));
+      if(slots.size===1) insight=catalog[items.get(ids[0]).slot].tip;
+      else changed.push("multiple");
+    }
     if(changed.length>1) insight="Several settings changed. Repeat with one change to isolate its effect.";
     else if(changed[0]==="altitude") insight="As ambient pressure falls, the pressure term in thrust rises. Compare exit pressure and ambient pressure below.";
     else if(changed[0]==="cooling") insight="The jacket transfers heat from the chamber wall into the fuel. Compare peak wall temperatures.";
@@ -47,24 +55,37 @@ function report(run,previous) {
   }
   return `<small>Settled burn · ${run.settings.altitude} km</small><h3>${regime}</h3>
     ${graph(run)}
-    ${previous?`<p class="delta">Changes vs. previous run · ${summary(previous.settings)}</p>`:""}
+    ${previous?`<p class="delta">Changes vs. previous run · ${summary(previous.settings,items)}</p>`:""}
     ${insight?`<p>${insight}</p>`:""}
     <div class="results">${rows}</div>
     <p>${values.exit>values.ambient?"Exit pressure exceeds ambient. The plume keeps expanding outside the nozzle.":"Outside pressure opposes the exhaust. Compare a smaller area ratio at this altitude."}</p>
     ${warnings.map(w=>`<p class="warning">${w}</p>`).join("")}
-    <p>Tested · ${summary(run.settings)}</p>`;
+    <p>Tested · ${summary(run.settings,items)}</p>`;
 }
 
 export function testStand(context) {
-  const {save,post,btn,header,stage}=context;
-  let settings, last=null, pending=null;
+  const {save,post,btn,header,stage,catalog,notify}=context;
+  let settings, last=null, pending=null, items, tray;
+  const mobile=()=>matchMedia("(max-width: 850px) and (min-height: 551px)").matches;
+  function showTab(tab) {
+    const bench=$("bench");
+    const side=["tray","conditions"].includes(tab)?"left":"right";
+    bench.dataset[side]=tab;
+    bench.dataset.visible=side;
+    bench.querySelectorAll("[data-tab]").forEach(button=>{
+      const active=[bench.dataset.left,bench.dataset.right].includes(button.dataset.tab)
+        && (!button.closest(".mobileTabs") || button.dataset.tab===bench.dataset[bench.dataset.visible]);
+      button.classList.toggle("active",active);
+      button.setAttribute("aria-pressed",String(active));
+    });
+  }
   function read() {
     const s={...defaults};
     for(const key of Object.keys(defaults)) {
       const el=$("bench-"+key);
       s[key]=el.type==="checkbox"?el.checked:el.type==="range"?el.valueAsNumber:el.value;
     }
-    s.upgrades=hardware.filter(i=>$("test-"+i)?.checked).map(i=>parts[i][3]);
+    s.upgrades=settings.upgrades;
     return s;
   }
 
@@ -73,18 +94,29 @@ export function testStand(context) {
     for(const key of ["altitude","fuelValve","oxygenValve","ratio"]) {
       $("out-"+key).textContent=settings[key]+(key==="altitude"?" km":key==="ratio"?"":"%");
     }
-    context.view.preview(settings);
-    $("dirty").textContent=last && JSON.stringify(settings)!==JSON.stringify(last.settings) ? "Settings changed · run again" : "";
+    context.view.preview(settings,settings.upgrades.map(id=>items.get(id)));
+    $("benchSpec").textContent=settings.fuel+" · "+settings.altitude+" km · base ratio "+settings.ratio;
+    const dirty=last && JSON.stringify(settings)!==JSON.stringify(last.settings);
+    $("dirty").textContent=dirty ? "Settings changed · run again" : "";
+    if(last && !pending) $("status").textContent=(dirty?"Previous":"Burn complete")+" · "+last.values.thrust.toFixed(2)+" kN";
   }
 
   function open(reset=false) {
+    items=inventory(catalog,save);
     settings=reset ? {...defaults,upgrades:[]} : {...(settings||defaults),
       upgrades:hardware.filter(i=>save.fitted[i]).map(i=>parts[i][3])};
     const range=(key,name,min,max)=>`<label>${name}<output id="out-${key}"></output>
       <input id="bench-${key}" type="range" min="${min}" max="${max}" value="${settings[key]}"></label>`;
+    const tab=(id,label)=>`<button data-tab="${id}">${label}</button>`;
+    const tabs=tab("tray","Parts tray")+tab("conditions","Conditions");
+    const resultTabs=tab("fitted","Fitted")+tab("results","Results");
     stage("stand",`${header("Combustion lab","build","Engine test stand")}
-      <div class="bench">
-      <aside class="setup"><small>${ready(save)?"Your engine":"Stock engine preview"}</small>
+      <div id="engineTarget"><span id="dropHint"></span></div>
+      <div class="bench" id="bench" data-left="tray" data-right="fitted" data-visible="left">
+      <div class="benchTabs mobileTabs">${tabs}${resultTabs}</div>
+      <aside class="setup"><div class="benchTabs">${tabs}</div>
+      ${trayMarkup(catalog)}
+      <div id="conditions"><small>${ready(save)?"Your engine":"Stock engine preview"}</small>
       <h3>Test conditions</h3>
       <label>Propellants<select id="bench-fuel"><option value="methane">LOX / Methane</option>
         <option value="hydrogen">LOX / Hydrogen</option><option value="kerosene">LOX / Kerosene</option></select></label>
@@ -92,25 +124,33 @@ export function testStand(context) {
       ${range("fuelValve","Fuel valve",55,100)}${range("oxygenValve","Oxygen valve",55,100)}
       ${range("ratio","Base area ratio",3,12)}
       <label><input type="checkbox" id="bench-cooling" ${settings.cooling?"checked":""}> Regenerative cooling</label>
-      <h3>Test hardware</h3>
-      ${hardware.map(i=>`<label title="${parts[i][2]}"><input id="test-${i}" type="checkbox"
-         ${settings.upgrades.includes(parts[i][3])?"checked":""} ${available(save,i)?"":"disabled"}> ${parts[i][0]}
-         <sub>${available(save,i)?parts[i][2]:"Unlock at "+unlockWorld(i)}</sub></label>`).join("")}
-      <p>Test changes stay on the stand. Fit flight parts in the hangar.</p>
-      ${btn("lab","Full simulator","lab","wide")}</aside>
-      <aside class="report" id="report" aria-live="polite">${last?report(last,null):intro()}</aside></div>
-      <footer><div><small id="dirty"></small><strong id="status">Ready for ignition</strong></div><div class="spacer"></div>
+      <p>Lab parts and settings are temporary. Use the hangar to equip unlocked flight hardware.</p>
+      ${btn("lab","Full simulator","lab","wide")}</div></aside>
+      <aside class="report"><div class="benchTabs">${resultTabs}</div>
+        <div id="fitted"><div class="fitTitle"><h3>Test hardware</h3><small id="fittedCount"></small></div>
+        <div id="sockets"></div><div class="hardwareActions">
+          <button id="undoPart">Undo</button><button id="stockParts">Restore stock</button></div></div>
+        <div id="report" aria-live="polite">${last?report(last,null,items,catalog):intro()}</div>
+      </aside></div>
+      <footer><div><small id="dirty"></small><strong id="status">Ready for ignition</strong><sub id="benchSpec"></sub></div><div class="spacer"></div>
       ${btn("resetStand","Reset","orbit","quiet")}${btn("fire","Test fire","rocket","primary")}</footer>`);
+    showTab("tray");
+    tray=mountTray({catalog,items,selected:()=>settings.upgrades,notify,showTab,busy:()=>!!pending,
+      change:upgrades=>{
+        settings={...settings,upgrades};
+        refresh();
+        if(!mobile()) showTab("fitted");
+      }});
     $("bench-fuel").value=settings.fuel;
-    document.querySelector(".setup").oninput=refresh;
+    $("conditions").oninput=refresh;
     refresh();
     if(pending) busy(true);
   }
 
   function busy(active) {
-    document.querySelectorAll(".setup input:not([id^=test]),.setup select,[data-action=fire],[data-action=resetStand]")
+    document.querySelectorAll(".setup input,.setup select,[data-action=fire],[data-action=resetStand]")
       .forEach(el=>el.disabled=active);
-    hardware.forEach(i=>$("test-"+i).disabled=active || !available(save,i));
+    tray.paint();
     $("status").textContent=active?"Simulating burn…":"Ready for ignition";
   }
 
@@ -134,12 +174,11 @@ export function testStand(context) {
       return;
     }
     const run={...result,settings:tested};
-    $("report").innerHTML=report(run,last);
+    $("report").innerHTML=report(run,last,items,catalog);
+    showTab("results");
     $("report").scrollTop=0;
-    if(innerWidth<=850 && innerHeight>550) $("report").scrollIntoView({block:"start"});
     last=run;
     refresh();
-    $("status").textContent="Burn complete · "+result.values.thrust.toFixed(2)+" kN";
     context.view.replay(run);
   }
 
@@ -149,11 +188,9 @@ export function testStand(context) {
   return {open,fire,clear(){last=settings=pending=null;}};
 }
 
-function unlockWorld(i) {return missions.find(m=>m.reward===i).name;}
-
 function intro() {
   return `<small>Experiment 01</small><h3>From sea level to space</h3>
-    <p>Run a baseline burn. Raise altitude to 30 km and repeat with the same hardware. How does thrust change?</p>
+    <p>Open Conditions to adjust altitude and propellants. Run a baseline burn. Raise altitude to 30 km and repeat with the same hardware. How does thrust change?</p>
     <p class="equation">F = ṁvₐₓ + (pₑ − pₐ)Aₑ</p>
     <p>The first term is axial momentum flow. The second measures the effect of exit pressure versus outside air pressure.</p>
     <small>Experiment 02</small><h3>Heat management</h3>

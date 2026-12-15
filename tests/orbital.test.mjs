@@ -88,3 +88,23 @@ test("crossings punish missed gaps and can be cleared with discrete moves on bot
     }
   }
 });
+
+test("the tray respects campaign rewards and only replaces parts in their own slot", async () => {
+  const {readFile} = await import("node:fs/promises");
+  const {inventory, replaceItem} = await import("../viz/orbital/hardware.js");
+  const catalog = JSON.parse(await readFile(new URL("../game/stand_parts.json", import.meta.url), "utf8"));
+  const save = assembled();
+  const items = inventory(catalog, save);
+  assert.equal(items.size, 24);
+  assert.equal([...items.values()].filter(item=>!item.unlock).length, 19);
+  const initial = ["pump_eco","film_light"];
+  assert.equal(replaceItem(items,initial,"pump_sport","film"), initial);
+  assert.equal(replaceItem(items,initial,"pump","pump"), initial);
+  const next = replaceItem(items,initial,"pump_sport","pump");
+  assert.deepEqual(next, ["pump_sport","film_light"]);
+  assert.deepEqual(initial, ["pump_eco","film_light"]);
+  save.completed = 1;
+  assert.deepEqual(replaceItem(inventory(catalog,save),next,"pump","pump"), ["pump","film_light"]);
+  save.completed = missions.length;
+  assert.ok([...inventory(catalog,save).values()].every(item=>!item.unlock));
+});

@@ -42,12 +42,20 @@ you assemble the six base parts. It includes your fitted engine upgrades when yo
 1. Select **Test fire** at sea level. The model solves ignition, steady operation and shutdown over 2.5 seconds.
    The graph shows thrust over time. The display also reports specific impulse, gas and wall temperatures,
    pressure, propellant flow, pump power and model warnings.
-2. Raise Earth altitude to 30 km and fire again. Compare each change with the previous run.
+2. In **Conditions**, raise Earth altitude to 30 km and fire again. **Results** compares the two burns.
    The atmosphere model reaches vacuum at 86 km.
 3. Hold altitude fixed and vary one parameter. Try a different propellant pair, change either valve opening,
    adjust the exit-to-throat area ratio or toggle regenerative cooling.
-4. After unlocking hardware, compare a pump impeller, film manifold, nozzle extension, pump bearings or injector
-   insert with the stock setup. The test stand is temporary. Use the hangar to fit hardware to the rocket.
+4. Open **Parts tray**. Drag an item onto the engine or its highlighted **Fitted** slot, or tap a part to install it.
+   On a touch screen, drag by the icon or dotted handle. Tap a slot to filter the tray to matching parts.
+5. Fit a different variant to replace one component, then fire again. Use the × on a slot to remove its part,
+   **Undo** to revert the last hardware change, or **Restore stock** to clear all eight slots without changing
+   altitude, propellants or valve openings.
+
+The tray offers 24 parts across impellers, film manifolds, bell extensions, bearings, injector inserts,
+chamber liners, coolant channels and valve sets. Nineteen parts are available immediately. Complete the Moon,
+Jupiter, Neptune, Mercury and Uranus missions to unlock the remaining five. The test stand is temporary.
+Use the hangar to fit unlocked flight hardware to the rocket.
 
 Flight uses a standard LOX/methane setup with the selected hardware, both valves fully open, regenerative cooling
 and a base area ratio of eight. The initial climb uses the engine solver’s sea-level thrust and a fixed 1,000 kg

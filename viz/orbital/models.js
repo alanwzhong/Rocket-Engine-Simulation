@@ -157,7 +157,30 @@ export function vehicle(scene) {
   tube(extension,-3.07,.9,.9,.066,gold);
   tube(bearings,-1.39,.22,.22,.1,orange,-.83,.48).rotation.x=Math.PI/2;
   tube(insert,-1.28,.82,.82,.046,glow(0x9ffdef));
-  return {root,hull,engine,slots,flames};
+  // Test sleeves and bands live outside the flight inventory and are hidden on leaving the stand.
+  const liner=group(engine),channels=group(engine),valveSet=group(engine);
+  tube(liner,-1.58,.73,.72,.09,alloy);
+  tube(liner,-1.34,.76,.76,.05,alloy);
+  for(let i=-2;i<=2;i++) tube(channels,-1.97+i*.096,.59+i*.02,.59+i*.02,.055,alloy);
+  for(const side of [-1,1]) {
+    tube(valveSet,-1.34,.158,.158,.115,alloy,.83+side*.06,.12+side*.14);
+  }
+  const labParts={liner,channels,valves:valveSet};
+  const accents={pump:impeller.children[0],film:film.children[0],extension:extension.children[1],
+    bearings:bearings.children[0],injector:insert.children[0]};
+  const stockMaterials=new Map(Object.values(accents).map(m=>[m,m.material]));
+  function dress(options={}) {
+    for(const [mesh,original] of stockMaterials) mesh.material=original;
+    for(const [slot,part] of Object.entries(labParts)) {
+      part.visible=!!options[slot];
+      if(part.visible) part.children.forEach(m=>m.material=surface(options[slot].color));
+    }
+    for(const [slot,mesh] of Object.entries(accents)) {
+      if(options[slot]) mesh.material=surface(options[slot].color);
+    }
+  }
+  dress();
+  return {root,hull,engine,slots,flames,dress};
 }
 
 export function hangar(scene) {

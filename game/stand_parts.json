@@ -1,0 +1,74 @@
+{
+  "pump": {
+    "name": "Impellers", "slot": "Pump impeller", "stock": "Standard pressure", "icon": "orbit",
+    "tip": "Changing supply pressure affects both mass flow and the power needed to run the pump.",
+    "items": [
+      {"id":"pump_eco", "name":"Economy impeller", "detail":"−10% supply pressure", "value":0.9},
+      {"id":"pump_sport", "name":"Sport impeller", "detail":"+5% supply pressure", "value":1.05},
+      {"id":"pump", "name":"Boost impeller", "detail":"+10% supply pressure", "value":1.1}
+    ]
+  },
+  "film": {
+    "name": "Film manifolds", "slot": "Film manifold", "stock": "No fuel film", "icon": "ring",
+    "tip": "A fuel film cools the wall. Compare peak wall temperature and specific impulse to see the trade-off.",
+    "items": [
+      {"id":"film_light", "name":"Light manifold", "detail":"5% fuel film", "value":0.05},
+      {"id":"film", "name":"Flow manifold", "detail":"10% fuel film", "value":0.1},
+      {"id":"film_heavy", "name":"Shield manifold", "detail":"15% fuel film", "value":0.15}
+    ]
+  },
+  "extension": {
+    "name": "Bell extensions", "slot": "Bell extension", "stock": "Base area ratio", "icon": "bell",
+    "tip": "A wider exit lets gas expand farther. Compare the same bell at sea level and in vacuum.",
+    "items": [
+      {"id":"bell_short", "name":"Short bell", "detail":"1.25× base area ratio", "value":1.25},
+      {"id":"bell_medium", "name":"Extended bell", "detail":"1.5× base area ratio", "value":1.5},
+      {"id":"extension", "name":"Vacuum bell", "detail":"2× base area ratio", "value":2}
+    ]
+  },
+  "bearings": {
+    "name": "Bearings", "slot": "Pump bearings", "stock": "65% pump efficiency", "icon": "settings",
+    "tip": "Bearing losses affect pump power. At a fixed discharge pressure, check whether the thrust also changes.",
+    "items": [
+      {"id":"bearing_plain", "name":"Plain bearings", "detail":"55% pump efficiency", "value":0.55},
+      {"id":"bearing_roller", "name":"Roller bearings", "detail":"72% pump efficiency", "value":0.72},
+      {"id":"bearings", "name":"Hybrid bearings", "detail":"80% pump efficiency", "value":0.8}
+    ]
+  },
+  "injector": {
+    "name": "Injector inserts", "slot": "Injector insert", "stock": "Standard ports", "icon": "target",
+    "tip": "Changing effective injector area changes the restriction on both propellants. Compare mass flow and chamber pressure.",
+    "items": [
+      {"id":"insert_fine", "name":"Fine insert", "detail":"−15% effective flow area", "value":0.85},
+      {"id":"insert_open", "name":"Open insert", "detail":"+8% effective flow area", "value":1.08},
+      {"id":"injector", "name":"Wide insert", "detail":"+15% effective flow area", "value":1.15}
+    ]
+  },
+  "liner": {
+    "name": "Chamber liners", "slot": "Chamber liner", "stock": "Copper alloy", "icon": "power",
+    "tip": "Liner conductivity affects heat transfer. With cooling enabled, compare the hottest wall reading with the material limit.",
+    "items": [
+      {"id":"liner_thin", "name":"Thin copper", "detail":"Half the stock wall thickness", "value":"thin"},
+      {"id":"liner_steel", "name":"Stainless steel", "detail":"304 steel · 1,100 K limit", "value":"Stainless steel 304"},
+      {"id":"liner_alloy", "name":"Nickel alloy", "detail":"Inconel 718 · 1,200 K limit", "value":"Inconel 718"}
+    ]
+  },
+  "channels": {
+    "name": "Cooling channels", "slot": "Cooling channels", "stock": "100 standard channels", "icon": "boost",
+    "tip": "Channel size changes coolant speed and pressure loss. Compare peak wall temperature and coolant pressure drop.",
+    "items": [
+      {"id":"channels_shallow", "name":"Shallow channels", "detail":"20% less channel depth", "value":0.8},
+      {"id":"channels_deep", "name":"Deep channels", "detail":"20% more channel depth", "value":1.2},
+      {"id":"channels_tall", "name":"Extra-deep channels", "detail":"40% more channel depth", "value":1.4}
+    ]
+  },
+  "valves": {
+    "name": "Valve sets", "slot": "Metering valves", "stock": "Standard valve set", "icon": "fins",
+    "tip": "Compare the oxidizer-to-fuel ratio and gas temperature. A change on one side of the feed system can also affect the other.",
+    "items": [
+      {"id":"valve_fuel", "name":"Fuel-biased valves", "detail":"+15% fuel flow area", "value":[1.15,1]},
+      {"id":"valve_oxygen", "name":"Oxygen-biased valves", "detail":"+15% oxygen flow area", "value":[1,1.15]},
+      {"id":"valve_both", "name":"High-flow valves", "detail":"+15% on both sides", "value":[1.15,1.15]}
+    ]
+  }
+}
