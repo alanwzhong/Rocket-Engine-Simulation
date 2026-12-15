@@ -1,8 +1,37 @@
-# Rocket Engine Virtual Thermodynamics Lab (AME 310)
+# Orbital Frontier
 
 [![tests](https://github.com/alanwzhong/Rocket-Nozzle-Simulation/actions/workflows/tests.yml/badge.svg)](https://github.com/alanwzhong/Rocket-Nozzle-Simulation/actions/workflows/tests.yml)
 
-An interactive Streamlit simulator of a liquid rocket engine with a 3-D animated view.
+Orbital Frontier is a 3D space game. Start it with the [Streamlit run instructions](#run) below.
+The default screen is the game menu. Select **Engine lab** to open the original AME 310 simulator.
+
+![Orbital Frontier rocket flying above Earth](viz/orbital/frontier.png)
+
+## Play
+
+1. Choose **Start campaign**. Drag the three engine parts to the rocket or tap to fit them.
+   Drag the model to rotate it. Use the wheel or zoom buttons to inspect it.
+2. Drag the engine up to the hull or select **Attach engine**. Open the **Mission map**, choose the Moon and launch.
+3. Autopilot steers by default. Drag or use WASD to steer manually. **Pilot** restores automatic steering.
+   **Thrust** switches power on or off. Hold Space or **Boost** to speed up. Escape opens the pause menu.
+4. Answer a question at each destination. Try again if needed. Equip your reward immediately or fit it
+   later from the hangar. Tap a fitted part to remove it.
+5. Complete the Moon, Mars, Jupiter, Saturn and Neptune missions to unlock **Sandbox**. Fly freely or use
+   **Course** to travel between 11 destinations. Steer to leave orbit.
+
+The game stores the build, completed missions and settings in the current browser on the current site.
+**Settings** includes a reset option. In-flight position resets when you reload.
+
+The game uses scaled distances, speeds and an arcade flight model. The separate **Engine lab** uses the
+thermodynamics model documented below. Use **Play Orbital Frontier** in the lab sidebar to return to the game.
+
+The game needs a WebGL-capable browser. Three.js and the Barlow and Russo One fonts are bundled with their
+licenses in `viz/orbital/vendor/`. No JavaScript build or external asset server is needed.
+To run the optional game rules tests with Node.js 22.12 or later, use `node --test tests/orbital.test.mjs`.
+
+## Rocket Engine Virtual Thermodynamics Lab (AME 310)
+
+The lab is an interactive Streamlit simulator of a liquid rocket engine with a 3-D animated view.
 It falls under **Part F: combination of SSSF and transient systems**.
 
 <p align="center">
@@ -61,7 +90,7 @@ The supported Streamlit range is 1.41 through 1.50 (`>=1.41,<1.51` in `requireme
 installs use that range. GitHub Actions runs the tests on Python 3.9 and 3.12 for pushes to `main` and for pull
 requests. A separate Python 3.9 job tests the minimum supported Streamlit version.
 
-## Using it
+## Using the lab
 * **Navigation:** a left rail with line icons (Home · Mission Mode · Investigations · Achievements · Full Engine
   Lab · Basic Lab · Engine Explorer · Sweep · Compare runs · Validation · Assumptions). A bar at the top of every
   page shows the latest run's thrust, Isp and chamber pressure, plus four panels: **Saved** runs (remove them or

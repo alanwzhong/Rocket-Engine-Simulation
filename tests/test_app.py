@@ -37,9 +37,19 @@ def test_page_renders(page):
     _ok(_open(page))
 
 
+def test_game_is_the_default_and_can_reopen_from_the_lab():
+    at = AppTest.from_file(APP, default_timeout=300).run()
+    _ok(at)
+    assert at.session_state["nav"] == "Orbital Frontier"
+    assert any("orbital_frontier" in c.proto.component_name for c in at.get("component_instance"))
+    at.sidebar.button(key="nav_main_menu").click().run()
+    at.sidebar.button(key="nav_orbital_frontier").click().run()
+    _ok(at)
+    assert at.session_state["nav"] == "Orbital Frontier"
+
+
 def test_menu_cards_navigate():
-    at = AppTest.from_file(APP, default_timeout=300)
-    at.run()
+    at = _open("Main Menu")
     at.button(key="menu_Mission Mode").click().run()
     _ok(at)
     assert at.session_state["nav"] == "Mission Mode"

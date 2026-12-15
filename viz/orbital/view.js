@@ -1,0 +1,397 @@
+import * as T from "./vendor/three.module.min.js";
+import {hangar, launchSite, vehicle} from "./models.js";
+import {solarSystem} from "./space.js";
+import {worlds} from "./expedition.js";
+
+const v = (x=0,y=0,z=0) => new T.Vector3(x,y,z);
+const clamp = T.MathUtils.clamp;
+const smooth = x => T.MathUtils.smoothstep(x,0,1);
+const night = new T.Color(0x06112a);
+
+export function createView(canvas, save, onArrival, onAttach) {
+  const renderer = new T.WebGLRenderer({canvas,antialias:true,alpha:false});
+  renderer.setPixelRatio(Math.min(devicePixelRatio,1.75));
+  const scene = new T.Scene();
+  const camera = new T.PerspectiveCamera(42,1,.05,2000);
+  const room = hangar(scene);
+  const pad = launchSite(scene);
+  const ship = vehicle(scene);
+  const space = solarSystem(scene);
+  const light = new T.DirectionalLight(0xffeed9,2.55);
+  light.position.set(-6,8,4);
+  const rim = new T.DirectionalLight(0x8fcaff,2.4);
+  rim.position.set(3,1,-4);
+  const hemi = new T.HemisphereLight(0xcfeaff,0xa39aaa,1.46);
+  scene.add(light,rim,hemi);
+  const keys = new Set();
+  let mode="", paused=false, time=0, last=0, zoom=1, yaw=-.31, tilt=.13, drag;
+  let elapsed=0, destination=0, auto=true, free=false, thrust=true, speed=0, distance=0;
+  let departing=-1, engineDrag=null;
+  const picker=new T.Raycaster();
+  let fitting=-1, fitTime=0, attaching=false, orbiting=-1;
+  const position=v(), heading=v(), look=v(), up=v(0,1,0), shipAxis=v(0,1,0);
+  const right=v(), localUp=v(), tangent=v();
+  const exhaust = new T.PointLight(0xff8423,16,7);
+  ship.root.add(exhaust);
+  exhaust.position.y=-3.7;
+  const smoke=Array.from({length:38},(_,i)=>{
+    const puff = new T.Mesh(new T.DodecahedronGeometry(1),new T.MeshLambertMaterial({color:0xd8deea}));
+    pad.add(puff);
+    return puff;
+  });
+  const streaks = new T.BufferGeometry();
+  const vertices=new Float32Array(120*6);
+  streaks.setAttribute("position",new T.BufferAttribute(vertices,3));
+  const dust = new T.LineSegments(streaks,new T.LineBasicMaterial({color:0xb5e3ff,transparent:true,opacity:.7}));
+  dust.frustumCulled=false;
+  camera.add(dust);
+  scene.add(camera);
+
+  function resize() {
+    const w=innerWidth,h=innerHeight;
+    renderer.setSize(w,h,false);
+    camera.aspect=w/h;
+    camera.updateProjectionMatrix();
+  }
+  resize();
+  window.addEventListener("resize",resize);
+
+  function show(next, index=0, sandbox=false) {
+    const prev=mode;
+    mode=next;
+    free=sandbox;
+    keys.clear();
+    paused=false;
+    drag=engineDrag=null;
+    room.visible=mode==="build";
+    pad.visible=false;
+    ship.root.visible=room.visible || mode==="flight";
+    space.sky.visible=["map","flight","quiz","reward"].includes(mode);
+    space.restore();
+    dust.visible=false;
+    camera.clearViewOffset();
+    scene.background=night.clone();
+    scene.fog=null;
+    ship.root.position.set(0,0,0);
+    ship.root.rotation.set(0,0,0);
+    ship.root.scale.setScalar(1);
+    ship.hull.position.y=ship.engine.position.y=0;
+    destination=index;
+    exhaust.visible=false;
+    ship.flames.forEach(p=>p.visible=false);
+    sync();
+    if(mode==="build") {
+      scene.fog=new T.FogExp2(0x172d4a,.044);
+      if(prev!=="build") { zoom=1; yaw=-.31; tilt=.13; }
+    }
+    if(mode==="flight" && prev!=="flight") {
+      elapsed=0;
+      position.set(0,0,0);
+      speed=0;
+      auto=thrust=true;
+      orbiting=departing=-1;
+      heading.copy(space.bodies[index].position).normalize();
+    }
+  }
+
+  function sync(part=-1, mount=false) {
+    ship.slots.forEach((p,i)=>{p.visible=save.fitted[i];p.scale.setScalar(1);});
+    if(part>=0 || mount) {
+      fitting=part;
+      attaching=mount;
+      fitTime=time;
+    }
+    ship.flames[0].children.forEach((m,i)=>m.material.color.set((save.fitted[7] ?
+      [0x174aff,0x27f2ff,0xffffff] : [0xff6814,0xffbf32,0xfffbed])[i]));
+  }
+
+  function project(pos) {
+    const p=pos.clone().project(camera);
+    return [(p.x+1)*innerWidth/2,(1-p.y)*innerHeight/2,p.z];
+  }
+
+  function center(x,y) {
+    const w=innerWidth,h=innerHeight;
+    camera.setViewOffset(w,h,w/2-x,h/2-y,w,h);
+  }
+
+  function build() {
+    const narrow = (innerWidth<=720 || innerWidth/innerHeight<=.75) && innerHeight>550;
+    const height = innerHeight-(narrow?295:innerHeight<=550?125:178);
+    const width = innerWidth-(narrow?15:innerHeight<=550?235:340);
+    const span=Math.max(7.65*innerHeight/Math.max(210,height),6.3*innerHeight/Math.max(width,240))/zoom;
+    const d=span/ (2*Math.tan(camera.fov*Math.PI/360));
+    camera.position.set(0,d*Math.sin(tilt),d*Math.cos(tilt));
+    camera.lookAt(0,0,0);
+    center(narrow?innerWidth*.5:innerWidth*.5+105,innerHeight*.5-(narrow?59:4));
+    ship.root.rotation.y=yaw+(drag || !save.motion ? 0 : Math.sin(time*.45)*.045);
+    const anim=save.motion ? 1-smooth((time-fitTime)*1.9) : 0;
+    if(!save.mounted) {
+      ship.engine.position.y=-.2+(engineDrag?.lift ?? 0);
+      ship.hull.position.y=.38;
+    } else {
+      ship.engine.position.y=attaching ? -anim*.2 : 0;
+      ship.hull.position.y=attaching ? anim*.38 : 0;
+    }
+    ship.slots.forEach((p,i)=>p.scale.setScalar(i===fitting ? 1-anim*.77 : 1));
+    camera.updateMatrixWorld();
+    ship.root.updateMatrixWorld();
+    for(let i=0;i<3;i++) {
+      const slot=document.getElementById("slot"+i);
+      if(!slot) continue;
+      const [x,y]=project(ship.slots[i].getWorldPosition(v()));
+      slot.style.left=x+"px";
+      slot.style.top=y+"px";
+    }
+  }
+
+  function chart() {
+    camera.position.set(0,0,12);
+    camera.lookAt(0,0,0);
+    camera.updateMatrixWorld();
+    space.stars.position.copy(camera.position);
+    space.bodies.forEach((b,i)=>{
+      const el=document.getElementById("world"+i);
+      b.visible=!!el;
+      if(!el) return;
+      const rect=el.getBoundingClientRect();
+      const u=24*Math.tan(camera.fov*Math.PI/360)/innerHeight;
+      b.position.set((rect.left+rect.width/2-innerWidth/2)*u,(innerHeight/2-rect.top-rect.height/2)*u,0);
+      b.scale.setScalar(rect.width*u*(i===3?.32:.424));
+    });
+  }
+
+  function steer(dx,dy) {
+    if(elapsed<5 || paused || mode!=="flight") return;
+    auto=false;
+    if(orbiting>=0) {
+      departing=orbiting;
+      thrust=true;
+      heading.negate();
+      orbiting=-1;
+    }
+    const turn=save.fitted[3] ? 1.35 : 1;
+    const azimuth=Math.atan2(heading.x,-heading.z)+dx*turn;
+    const pitch=clamp(Math.asin(heading.y)+dy*turn,-1.52,1.52);
+    heading.set(Math.sin(azimuth)*Math.cos(pitch),Math.sin(pitch),-Math.cos(azimuth)*Math.cos(pitch));
+  }
+
+  function setCourse(index) {
+    if(orbiting>=0 && orbiting!==index) departing=orbiting;
+    destination=index;
+    auto=thrust=true;
+    orbiting=-1;
+  }
+
+  function flight(dt) {
+    elapsed+=dt;
+    const launch=elapsed<5;
+    const burn=elapsed>2 && (launch || (thrust && orbiting<0));
+    const boost=keys.has("Space");
+    const target=space.bodies[destination];
+    const label=document.getElementById("stage");
+    const hud=document.getElementById("hud");
+    const aiming=document.getElementById("aim");
+    const dial=document.getElementById("attitude");
+    dial.hidden=launch;
+    pad.visible=launch;
+    space.sky.visible=!launch;
+    exhaust.visible=burn;
+    ship.flames.forEach((p,i)=>{
+      p.visible=burn;
+      p.scale.y=(i ? .53 : 1)*(boost?1.7:1)*(1+.11*Math.sin(time*41));
+    });
+    dust.visible=!launch && speed>1;
+    if(launch) {
+      const t=Math.max(0,elapsed-2);
+      const alt=4*t*t;
+      ship.root.position.y=alt;
+      camera.position.set(7,alt+1.9+t*1.75,11+t*1.8);
+      camera.lookAt(0,alt,0);
+      scene.background.set(0x74c6ff).lerp(night,smooth(t/3));
+      smoke.forEach((p,i)=>{
+        const age=(t+i*.13)%1.9;
+        p.visible=t>0;
+        p.position.set(Math.sin(i*7)*age*4,age-3,Math.cos(i*7)*age*4);
+        p.scale.setScalar(Math.min(1,t*2)*age*1.1);
+      });
+      label.textContent=elapsed<2 ? Math.ceil(3-elapsed*1.5) : "Liftoff";
+      hud.textContent="ALT  "+Math.round(alt*3)+" km";
+      aiming.hidden=true;
+      return;
+    }
+
+    scene.background.copy(night);
+    const dx=+keys.has("KeyD")-keys.has("KeyA");
+    const dy=+keys.has("KeyW")-keys.has("KeyS");
+    if(dx || dy) steer(dx*dt*1.55,dy*dt*1.55);
+    if(orbiting>=0) {
+      // Orbit along a circle perpendicular to the original approach.
+      const offset=v().subVectors(position,target.position);
+      offset.applyAxisAngle(tangent,dt*.13);
+      position.copy(target.position).add(offset);
+      heading.copy(offset).normalize().negate();
+    }
+    look.subVectors(target.position,position);
+    distance=look.length()-target.userData.r;
+    if(auto && orbiting<0) {
+      look.normalize();
+      // Skirt another world if it lies between the ship and the selected destination.
+      for(const b of space.bodies) {
+        if(b===target) continue;
+        const toBody=v().subVectors(b.position,position);
+        const ahead=toBody.dot(look), radius=b.userData.r+9;
+        if(ahead<=0 || ahead>distance || ahead>radius+26) continue;
+        const offset=toBody.addScaledVector(look,-ahead);
+        if(offset.length()<radius) {
+          if(offset.lengthSq()<.001) offset.copy(up);
+          look.multiplyScalar(Math.max(1,ahead-radius*.75)).addScaledVector(offset.normalize(),-radius).normalize();
+        }
+      }
+      // A quaternion also turns cleanly when the new bearing is directly behind the ship.
+      const q=new T.Quaternion().setFromUnitVectors(heading,look);
+      heading.applyQuaternion(new T.Quaternion().slerp(q,Math.min(1,dt*5))).normalize();
+    }
+    const velocity=24*(save.fitted[4]?1.25:1)*(save.fitted[7]?1.3:1)*(boost?(save.fitted[5]?3:2):1);
+    const braking=auto ? Math.max(5,Math.min(velocity,(distance-5)*2.3)) : velocity;
+    speed=T.MathUtils.damp(speed,burn?braking:0,5,dt);
+    position.addScaledVector(heading,speed*dt);
+    for(const [i,b] of space.bodies.entries()) {
+      const away=v().subVectors(position,b.position);
+      const gap=away.length()-b.userData.r;
+      if(i===departing && gap>8) departing=-1;
+      if(orbiting<0 && i!==departing && gap<6.5 && (i===destination || (free && !auto))) {
+        if(!free) {onArrival(); return;}
+        if(destination!==i) document.querySelector("header h2").textContent=worlds[i].name;
+        orbiting=destination=i;
+        tangent.crossVectors(away,Math.abs(away.clone().normalize().y)>.95 ? v(1,0,0) : up).normalize();
+        heading.copy(away).normalize().negate();
+        thrust=false;
+        speed=0;
+        auto=true;
+      }
+      if(gap<6.4) position.copy(b.position).addScaledVector(away.normalize(),b.userData.r+6.4);
+    }
+    ship.root.position.copy(position);
+    ship.root.scale.setScalar(Math.min(.44,camera.aspect*.8));
+    right.crossVectors(heading,up).normalize();
+    localUp.crossVectors(right,heading).normalize();
+    if(orbiting>=0) {
+      const alongOrbit=v().crossVectors(heading,tangent);
+      ship.root.quaternion.setFromUnitVectors(shipAxis,alongOrbit);
+      camera.position.copy(position).addScaledVector(heading,-8).addScaledVector(alongOrbit,-3.5);
+      camera.lookAt(position.clone().addScaledVector(heading,2.5));
+    } else {
+      ship.root.quaternion.setFromUnitVectors(shipAxis,heading);
+      camera.position.copy(position).addScaledVector(heading,-7.6).addScaledVector(localUp,2.55);
+      camera.lookAt(position.clone().addScaledVector(heading,3.3));
+    }
+    camera.updateMatrixWorld();
+    space.stars.position.copy(position);
+    if(dust.visible) {
+      for(let i=0;i<120;i++) {
+        const z=(i*3.437-time*(boost?22:12))%24;
+        const a=i*34.23, r=1.4+i%7;
+        vertices.set([r*Math.cos(a),r*Math.sin(a),-24-z,r*Math.cos(a),r*Math.sin(a),-24-z+(boost?2:.44)],i*6);
+      }
+      streaks.attributes.position.needsUpdate=true;
+    }
+    const [x,y,z]=project(space.bodies[destination].position);
+    aiming.hidden=orbiting>=0;
+    const bearing=(Math.round(T.MathUtils.radToDeg(Math.atan2(heading.x,-heading.z)))+360)%360;
+    dial.style.setProperty("--pitch",Math.asin(heading.y)*34+"px");
+    dial.style.setProperty("--bearing",-bearing+"deg");
+    document.getElementById("bearing").textContent="HDG "+String(bearing).padStart(3,"0")+"°";
+    aiming.style.left=clamp(x,48,innerWidth-48)+"px";
+    aiming.style.top=clamp(y,128,innerHeight-150)+"px";
+    aiming.classList.toggle("offcourse",z>1 || z<0);
+    label.textContent=orbiting>=0 ? worlds[orbiting].name+" orbit" : !thrust ? "Coasting" : auto ? "Autopilot" : "Manual";
+    hud.textContent=orbiting>=0 ? "Select Course or steer to leave" : Math.round(speed*100)+" km/s  ·  "+Math.max(0,Math.round((distance-6.5)*100))+" km left";
+    const pilot=document.querySelector('[data-action="pilot"]');
+    pilot.classList.toggle("active",auto);
+    const power=document.querySelector('[data-action="thrust"]');
+    power.classList.toggle("active",thrust);
+    document.querySelectorAll(".marker").forEach(el=>{
+      const i=+el.dataset.id;
+      const [x,y,z]=project(space.bodies[i].position);
+      el.hidden=orbiting>=0 || i===destination || z>1 || z<0 || x<35 || x>innerWidth-35 || y<108 || y>innerHeight-130;
+      el.style.left=x+"px";
+      el.style.top=y+"px";
+    });
+  }
+
+  function tick(now) {
+    const dt=Math.min(.05,(now-last)/1000);
+    last=now;
+    requestAnimationFrame(tick);
+    if(paused || mode==="menu" || !mode) return;
+    time+=dt;
+    if(mode==="build") build();
+    if(mode==="map") chart();
+    if(mode==="flight") flight(dt);
+    if(mode==="quiz" || mode==="reward") {
+      camera.position.set(0,0,12);
+      camera.lookAt(0,0,0);
+      space.bodies.forEach((b,i)=>{
+        b.visible=i===destination;
+        b.position.set(-4,0,0);
+        b.scale.setScalar(3.5);
+      });
+    }
+    if(save.motion && space.sky.visible) space.bodies.forEach(b=>b.children[0].rotation.y+=dt*.085);
+    renderer.render(scene,camera);
+  }
+  requestAnimationFrame(tick);
+  canvas.onpointerdown=e=>{
+    canvas.setPointerCapture(e.pointerId);
+    if(mode==="build" && !save.mounted && save.fitted.slice(0,3).every(Boolean)) {
+      picker.setFromCamera({x:2*e.clientX/innerWidth-1,y:1-2*e.clientY/innerHeight},camera);
+      if(picker.intersectObject(ship.engine,true).length) {
+        const pixelsPerUnit=project(v())[1]-project(up)[1];
+        engineDrag={start:e.clientY,scale:pixelsPerUnit,lift:0};
+        return;
+      }
+    }
+    drag=[e.clientX,e.clientY];
+  };
+  canvas.onpointerup=canvas.onpointercancel=e=>{
+    if(e.type==="pointerup" && engineDrag?.lift>.25) {
+      onAttach();
+      // The player has already lifted the engine, so skip the button-driven animation.
+      attaching=false;
+    }
+    drag=engineDrag=null;
+  };
+  canvas.onpointermove=e=>{
+    if(engineDrag) {
+      engineDrag.lift=clamp((engineDrag.start-e.clientY)/engineDrag.scale,0,.58);
+      return;
+    }
+    if(!drag) return;
+    const dx=e.clientX-drag[0], dy=e.clientY-drag[1];
+    if(mode==="build") {
+      yaw+=dx*.012;
+      tilt=clamp(tilt+dy*.005,-.22,.39);
+    } else if(mode==="flight") steer(dx*.006,-dy*.006);
+    drag=[e.clientX,e.clientY];
+  };
+  function magnify(delta) { zoom=clamp(zoom+delta,.74,1.55); }
+  canvas.onwheel=e=>{ if(mode==="build") magnify(-Math.sign(e.deltaY)*.08); };
+  return {
+    show,sync,keys,magnify,setCourse,
+    pause(value) {paused=value;keys.clear();},
+    get destination() {return destination;},
+    get ready() {return elapsed>=5;},
+    togglePilot() {
+      if(elapsed<5) return;
+      if(orbiting>=0) steer(0,0);
+      else auto=!auto;
+    },
+    toggleThrust() {
+      if(elapsed<5) return;
+      if(orbiting>=0) steer(0,0);
+      else thrust=!thrust;
+    },
+    home() {yaw=-.31;tilt=.13;zoom=1;},
+  };
+}

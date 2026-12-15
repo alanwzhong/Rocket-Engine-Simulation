@@ -37,7 +37,7 @@ from game.missions import GAUGE_TARGETS, MISSIONS, mission_config
 from game import campaign, quiz, achievements as ach, assembly as asm, flight_missions as fm
 from viz import plots, diagram, scene3d, explorer as xview, workbench, replay, menu_art
 
-st.set_page_config(page_title="Rocket Engine Virtual Lab", layout="wide")
+st.set_page_config(page_title="Orbital Frontier · Rocket Lab", layout="wide")
 
 AMBIENT_PRESETS = {f"{lab} ({atm_pressure(h)/1e5:.3f} bar)": atm_pressure(h)
                    for lab, h in [("Sea level", 0.0), ("5 km", 5000.0), ("10 km", 10000.0), ("20 km", 20000.0)]}
@@ -124,6 +124,8 @@ THEME_GUARD = """<script>
 # placement, a button) as its value. Playback and dragging stay in the browser and never cause a rerun.
 _bridge_component = components.declare_component("rocketlab_bridge",
                                                  path=str(Path(__file__).parent / "viz" / "bridge"))
+_game_component = components.declare_component("orbital_frontier",
+                                               path=str(Path(__file__).parent / "viz" / "orbital"))
 
 
 def bridge(page_html, height, key, data=None, version=None):
@@ -2384,7 +2386,8 @@ PAGES = {"Main Menu": page_menu, "Mission Mode": page_missions, "Investigations 
          "Free Play · Basic Lab": page_basic, "Engine Explorer": page_explorer, "Sweep Mode": page_sweep,
          "Comparison Mode": page_compare, "Validation & Benchmarks": page_validation, "Assumptions": page_assumptions}
 # left rail: (section, [(page, label, Material Symbols icon)])
-NAV = [("", [("Main Menu", "Home", ":material/home:")]),
+NAV = [("", [("Orbital Frontier", "Play Orbital Frontier", ":material/sports_esports:"),
+             ("Main Menu", "Lab home", ":material/home:")]),
        ("Play", [("Mission Mode", "Mission Mode", ":material/flag:"),
                  ("Investigations Lab", "Investigations", ":material/quiz:"),
                  ("Achievements", "Achievements", ":material/workspace_premium:")]),
@@ -2434,7 +2437,7 @@ def go_to(page):
 
 
 def nav_rail():
-    ss.setdefault("nav", "Main Menu")
+    ss.setdefault("nav", "Orbital Frontier")
     sb = st.sidebar
     sb.markdown("<div style='letter-spacing:.2em;font-weight:800;font-size:1.1rem'>ROCKET"
                 "<span style='color:#0ea5e9'>LAB</span></div>"
@@ -2688,6 +2691,25 @@ section[data-testid="stSidebar"] [data-testid="stBaseButton-tertiary"]:hover {
 
 restore_lab_settings()
 apply_pending_inputs()
+if ss.get("nav", "Orbital Frontier") == "Orbital Frontier":
+    # Keep the lab navigation mounted across mode switches, but give the game the entire viewport.
+    nav_rail()
+    st.markdown("""
+    <style>
+    [data-testid="stHeader"], [data-testid="stSidebar"], [data-testid="stSidebarCollapsedControl"],
+    [data-testid="collapsedControl"], [data-testid="stToolbar"] {display:none !important}
+    [data-testid="stMainBlockContainer"], .block-container {padding:0 !important; max-width:none !important}
+    [data-testid="stMain"] {overflow:hidden !important; background:#051126}
+    iframe[title*="orbital_frontier"] {position:fixed; inset:0; width:100% !important; height:100dvh !important;
+        z-index:100; border:0}
+    </style>
+    """, unsafe_allow_html=True)
+    if _game_component(key="orbital_game") == "lab":
+        go_to("Main Menu")
+        st.rerun()
+    keep_lab_settings()
+    st.stop()
+
 st.markdown(LIGHT_STYLE if ss.light else "", unsafe_allow_html=True)
 plots.set_theme(not ss.light)       # charts, tables and diagrams follow the top-bar theme switch
 nav_rail()

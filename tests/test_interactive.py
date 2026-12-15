@@ -264,6 +264,7 @@ def test_view_caches_are_bounded_and_keep_one_theme():
 def test_settings_table_follows_the_light_theme():
     at = AppTest.from_file(APP, default_timeout=300)
     at.run()
+    at.sidebar.button(key="nav_main_menu").click().run()
     at.button(key="top_theme").click().run()
     at.sidebar.button(key="nav_" + _slug("Free Play · Basic Lab")).click().run()
     at.button(key="fp_go").click().run()
