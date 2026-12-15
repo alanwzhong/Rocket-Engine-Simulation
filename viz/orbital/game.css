@@ -344,7 +344,8 @@ progress {width:100%;accent-color:#ff812e}
 .lane {height:12px;background:#db7136;border-radius:3px;flex:1}
 .lane.clear {background:#35e4bb}
 .lane.here {outline:2px solid white;outline-offset:2px}
-.crossControls {justify-content:center}
+.crossControls {justify-content:center;transition:transform .27s ease-in,opacity .24s}
+.crossControls[inert] {transform:translateY(100%);opacity:0}
 .crossControls button {min-width:120px}
 .crossControls strong {text-align:center;color:#9af9ec}
 

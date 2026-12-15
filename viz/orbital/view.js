@@ -2,6 +2,7 @@ import * as T from "./vendor/three.module.min.js";
 import {hangar, launchSite, vehicle} from "./models.js";
 import {solarSystem} from "./space.js";
 import {hardware, parts, ready, required, worlds} from "./expedition.js";
+import {cameraDepth, laneWidth} from "./crossing.js";
 import {debrisField} from "./debris.js";
 import {makePortraits, partCopy} from "./portraits.js";
 import {tint} from "./hardware.js";
@@ -59,7 +60,7 @@ export function createView(canvas, save, onArrival, onAttach, onCrossing, rating
 
   const space = solarSystem(scene);
   const field = debrisField(scene);
-  let course=null, replay=null;
+  let course=null, replay=null, hudPassed=-1, hudLane=-1;
   const light = new T.DirectionalLight(0xffeed9,2.55);
   light.position.set(-6,8,4);
   const rim = new T.DirectionalLight(0x8fcaff,2.4);
@@ -116,6 +117,7 @@ export function createView(canvas, save, onArrival, onAttach, onCrossing, rating
     space.sky.visible=["map","flight","quiz","reward","crossing"].includes(mode);
     space.restore();
     dust.visible=false;
+    camera.zoom=1;
     camera.clearViewOffset();
     scene.background=night.clone();
     scene.fog=null;
@@ -420,25 +422,39 @@ export function createView(canvas, save, onArrival, onAttach, onCrossing, rating
       b.position.set(17,9,-82);
       b.scale.setScalar(28);
     });
-    camera.position.set(0,4.6,Math.max(12,16/camera.aspect));
-    camera.lookAt(0,1,-7);
+    // Widen the lens on phones to keep the same flyby distance.
+    const zoom=Math.min(1,camera.aspect*.78);
+    if(camera.zoom!==zoom) {
+      camera.zoom=zoom;
+      camera.updateProjectionMatrix();
+    }
+    camera.position.set(0,4.6+(1-zoom)*4,cameraDepth);
+    camera.lookAt(0,.25,-7);
     space.stars.position.copy(camera.position);
-    ship.root.position.set(course.x*3.7,0,0);
+    ship.root.position.set(course.x*laneWidth,0,0);
     ship.root.scale.setScalar(.39);
     ship.root.rotation.set(-Math.PI/2,(course.x-course.lane)*.33,0);
     ship.flames.forEach(f=>{f.visible=true;f.scale.y=.43;});
-    field.draw(course,gates,time);
-    document.getElementById("gateCount").textContent="Gap "+(course.passed+1)+" / "+gates.length;
-    document.getElementById("gateTime").textContent=course.seconds.toFixed(1)+" s";
-    document.getElementById("gap").textContent=["Left","Center","Right"][course.next+1];
-    document.querySelectorAll(".lane").forEach((e,i)=>{
-      e.classList.toggle("clear",i===course.next+1);
-      e.classList.toggle("here",i===course.lane+1);
-    });
+    field.draw(course,gates);
+    const cleared=course.passed===gates.length;
+    const clock=document.getElementById("gateTime");
+    const seconds=cleared?"":course.seconds.toFixed(1)+" s";
+    if(clock.textContent!==seconds) clock.textContent=seconds;
+    if(hudPassed!==course.passed || hudLane!==course.lane) {
+      hudPassed=course.passed;
+      hudLane=course.lane;
+      document.querySelector(".crossControls").inert=cleared;
+      document.getElementById("gateCount").textContent="Gap "+Math.min(hudPassed+1,gates.length)+" / "+gates.length;
+      document.getElementById("gap").textContent=cleared?"All clear":["Left","Center","Right"][course.next+1];
+      document.querySelectorAll(".lane").forEach((e,i)=>{
+        e.classList.toggle("clear",cleared || i===course.next+1);
+        e.classList.toggle("here",i===hudLane+1);
+      });
+    }
   }
 
   function tick(now) {
-    const dt=Math.min(.05,(now-last)/1000);
+    const dt=Math.min(mode==="crossing" ? .1 : .05,(now-last)/1000);
     last=now;
     requestAnimationFrame(tick);
     if(paused || mode==="menu" || !mode) return;
@@ -504,7 +520,7 @@ export function createView(canvas, save, onArrival, onAttach, onCrossing, rating
     show,sync,keys,magnify,setCourse,preview,highlight,overRocket,
     portrait(index) {return portrait(index);},
     replay(run) {replay={...run,start:time};},
-    crossing(run) {course=run;},
+    crossing(run) {course=run;hudPassed=hudLane=-1;},
     pause(value) {paused=value;keys.clear();},
     get destination() {return destination;},
     get ready() {return elapsed>=5;},

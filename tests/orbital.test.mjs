@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {crossing} from "../viz/orbital/crossing.js";
+import {cameraDepth, crossing, rowDepth, rowSpacing} from "../viz/orbital/crossing.js";
 import {attempt, available, canFly, fit, loadProgress, missions, mount, required, worlds} from "../viz/orbital/expedition.js";
 
 function assembled() {
@@ -127,4 +127,48 @@ test("every hangar thumbnail has visible hardware and leaves the original model 
     assert.equal(original.scale.x,.3);
   }
   assert.ok(ship.flames.every(flame=>flame.parent));
+});
+
+test("asteroids advance continuously through each gap and beyond the chase camera", async () => {
+  const {Scene, Matrix4} = await import("../viz/orbital/vendor/three.module.min.js");
+  const {debrisField} = await import("../viz/orbital/debris.js");
+  const field = debrisField(new Scene());
+  const rows = field.root.children.filter(child=>child.isGroup);
+  const belt = field.root.children.filter(child=>child.isInstancedMesh);
+  assert.ok(belt.length);
+  const matrix = new Matrix4();
+  const gates = missions[3].gates;
+  for(const slow of [false,true]) {
+    const run = crossing(gates,3,slow);
+    const speed = rowSpacing/run.seconds;
+    let previous = new Map(), result, seenPastCamera = 0;
+    for(let frame=0;frame<1200 && !result;frame++) {
+      const dt = [1/60,1/30,1/45,.075][frame%4];
+      if(run.next!==undefined) run.move(Math.sign(run.next-run.lane));
+      result = run.tick(dt);
+      field.draw(run,gates);
+      for(let i=0;i<gates.length;i++) {
+        const z = rowDepth(run.distance,i);
+        if(z>=0 && z<=cameraDepth) {
+          assert.ok(rows[i].visible);
+          assert.equal(rows[i].position.z,z);
+        }
+        if(z>cameraDepth && rows[i].visible) seenPastCamera |= 1<<i;
+      }
+      // Track individual rocks by their lateral coordinates as the visible set changes.
+      const current = new Map();
+      for(const batch of belt) for(let i=0;i<batch.count;i++) {
+        batch.getMatrixAt(i,matrix);
+        const [x,y,z] = matrix.elements.slice(12,15);
+        const key = x+","+y;
+        if(previous.has(key)) assert.ok(Math.abs(z-previous.get(key)-speed*dt)<.00002);
+        else if(frame>0) assert.ok(z<-85);
+        current.set(key,z);
+      }
+      for(const [key,z] of previous) if(!current.has(key)) assert.ok(z>cameraDepth);
+      previous = current;
+    }
+    assert.equal(result,"clear");
+    assert.equal(seenPastCamera,(1<<gates.length)-1);
+  }
 });
